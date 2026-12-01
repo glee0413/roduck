@@ -49,15 +49,15 @@ RSL-RL / PPO 更新策略，重复以上过程
 | 项目 | 当前配置 |
 |---|---|
 | 主机 | lh202，Ubuntu 24.04 |
-| Podman 容器 | isaaclab_g1_train |
+| Podman 容器 | 原单卡容器：isaaclab_g1_train；四卡训练容器：isaaclab_g1_train_4gpu |
 | 镜像 | nvcr.io/nvidia/isaac-lab:3.0.0-kitless |
 | Isaac Lab / Python | Isaac Lab 3.0.0 / Python 3.12 |
-| GPU | 容器映射宿主机 GPU 1（NVIDIA L20）；容器内显示为 cuda:0 |
+| GPU | 单卡容器映射宿主机 GPU 1；四卡容器映射 GPU 0–3。容器内分别显示为 cuda:0，或 cuda:0–3 |
 | RL 算法 | RSL-RL PPO |
 | 训练任务 | Isaac-Velocity-Flat-G1 |
 | 物理后端 | Newton MuJoCo-Warp |
 
-宿主机总共有 4 张 L20，但 isaaclab_g1_train 当前只看到其中 1 张。容器内的 cuda:0 指当前容器可见设备序号，不代表宿主机 GPU 0。
+宿主机总共有 4 张 L20。原始 1,500 轮实验使用 isaaclab_g1_train，只看到宿主机 GPU 1；后续四卡实验使用单独的 isaaclab_g1_train_4gpu，看到宿主机 GPU 0–3。容器内的 cuda:0 指当前容器可见设备序号，不一定代表宿主机 GPU 0。
 
 机器人资产目录 /workspace/assets/robots/unitree_g1 中保存了 MuJoCo Menagerie 的 MJCF 源文件；这个速度跟踪任务实际使用 Isaac Lab 配置引用的 G1 USD 资产。两套资产不是同一个文件，也不要默认任务会读取 Menagerie MJCF。
 
@@ -86,7 +86,7 @@ python -c 'import torch; print("CUDA available:", torch.cuda.is_available()); pr
 uv run isaaclab --help
 ~~~
 
-预期可见一张 L20，torch.cuda.is_available() 为 True，GPU count 为 1。若容器内 GPU 数为零，先检查容器启动时的设备映射。
+按上面的单卡练习进入 isaaclab_g1_train 时，预期可见一张 L20；四卡训练应进入 isaaclab_g1_train_4gpu，并预期看到四张 L20。两者的 torch.cuda.is_available() 都应为 True，GPU count 应分别为 1 和 4。若数量不符，先检查容器启动时的设备映射。
 
 ## 4. 网络代理：首次加载资产时需要
 
@@ -309,13 +309,153 @@ uv run isaaclab play \
 ## 13. 这份练习尚未覆盖的内容
 
 1. **参考动作模仿：** 当前 Isaac Lab 3.0.0 容器源码未注册 Isaac-Motion-Tracking-G1，本次没有读取 g1_walk.npz 训练。要做动作跟踪，需要先准备包含该任务的兼容 Isaac Lab 代码和依赖。
-2. **多 GPU：** 当前容器只映射一张 GPU，本实验为单卡。多卡需同时在容器启动时映射多张卡，并用 Isaac Lab 分布式训练入口；只增加容器可见设备不会自动并行。[Isaac Lab 多 GPU 文档](https://isaac-sim.github.io/IsaacLab/main/source/features/multi_gpu.html)
+2. **多 GPU：** 本节记录的首轮历史实验为单卡。后续四卡分布式训练见第 14 节；多卡需同时在容器启动时映射多张卡，并使用 Isaac Lab 的 `train_multigpu` 入口。只增加容器可见设备不会自动并行。[Isaac Lab 多 GPU 训练文档](https://docs.nvidia.com/isaaclab/3.0/features/multi-gpu-and-multi-node-training)
 3. **策略可靠性：** 本次 checkpoint 仅用于仿真学习和评估，不是经过严格稳定性评估或真机验证的控制器。
 
 如需重复运行，建议每次使用新的 --experiment_name，保留独立训练目录；先复现单卡参数，再一次只调整一个变量（环境数、学习轮数或奖励/命令配置），这样更容易判断变化的影响。
+
+## 14. 四张 GPU 的行走训练（2026-12-01）
+
+### 训练方式和可复现命令
+
+为了保留原单卡容器及其中已安装的软件，本次新建了独立的 `isaaclab_g1_train_4gpu` 容器；原容器 `isaaclab_g1_train` 没有停止或删除。四卡容器和原容器使用同一 Isaac Lab 3.0.0 镜像，并共享宿主机资产、日志、训练数据与缓存目录。训练时已有的 Isaac Sim 容器也在运行；本次没有停止它。
+
+从本机进入四卡训练容器：
+
+~~~bash
+ssh -t lh202 'podman exec -it isaaclab_g1_train_4gpu bash'
+~~~
+
+容器内设置代理并启动训练：
+
+~~~bash
+cd /workspace/isaaclab
+export http_proxy=http://127.0.0.1:7890
+export https_proxy=http://127.0.0.1:7890
+export HTTP_PROXY=http://127.0.0.1:7890
+export HTTPS_PROXY=http://127.0.0.1:7890
+
+uv run isaaclab train_multigpu \
+  --num_gpus 4 \
+  --rl_library rsl_rl \
+  --task Isaac-Velocity-Flat-G1 \
+  --num_envs 128 \
+  --max_iterations 1500 \
+  --experiment_name g1_walk_4gpu_v1
+~~~
+
+`train_multigpu` 会为每张可见 GPU 启动一个训练进程；这里的 `--num_envs 128` 是**每张 GPU**的环境数。因此总并行环境数是 `4 × 128 = 512`，每轮总采样数是 `512 × 24 = 12,288`，1,500 轮累计约 18,432,000 个环境步。四个进程通过分布式训练同步策略更新；这不是把一个策略网络切成四块。
+
+### 本次训练结果
+
+在完整训练前先跑了 20 轮四卡 smoke，运行目录为 `g1_four_gpu_smoke/2026-12-01_03-16-26/`，日志为 `manual_g1_four_gpu_smoke_2026-12-01.log`。它用约 40.24 秒确认四个 worker、Newton GPU 仿真、PPO 同步和 checkpoint 写入正常；末段 `success_rate=0`、`base_contact=1.0`，所以只算启动链路验证，不算行走训练结果。
+
+- 主机：lh202，4 张 NVIDIA L20；容器内编号 cuda:0–cuda:3，Warp 检测到 CUDA peer access 全互通。
+- 算法和物理后端：RSL-RL PPO / Newton MuJoCo-Warp。
+- 规模：512 个并行环境、1,500 轮、每环境每轮 24 步；训练计时 511.11 秒，进程退出码为 0。
+- 输出目录：`/mnt/S63UNT0XB06977/.light_workspace/robot/experiments/isaaclab_g1/logs/rsl_rl/g1_walk_4gpu_v1/2026-12-01_03-18-41/`；rank 0 保存主 checkpoint 和曲线，其他 rank 的文件位于 `rank_1/`、`rank_2/`、`rank_3/`。
+- 最终模型：`model_1499.pt`（约 2 MB）。
+- 训练日志：`/mnt/S63UNT0XB06977/.light_workspace/robot/experiments/isaaclab_g1/logs/manual_g1_walk_4gpu_v1_2026-12-01.log`。
+
+最终指标：
+
+| 指标 | 最后一轮 | 含义 |
+|---|---:|---|
+| Mean episode length | 约 960.76 / 1,000 步 | 每步 0.02 秒；大部分回合接近 20 秒上限 |
+| `track_lin_vel_xy_exp` | 约 0.81 | 平面速度跟踪奖励 |
+| `error_vel_xy` | 0.2047 m/s | 平面速度平均误差 |
+| `error_vel_yaw` | 0.9512 rad/s | 绕竖直轴角速度平均误差 |
+| `success_rate` | 0.0000 | 仍未达到此任务要求的平面和角速度综合阈值 |
+| `time_out` 终止率 | 0.9766 | 约 97.7% 回合到达 20 秒上限 |
+| `base_contact` 终止率 | 0.0234 | 约 2.3% 回合因躯干触地提前结束 |
+
+与之前单卡运行的末轮相比，这次四卡运行显示更低的躯干触地率和更长的回合。综合指标 `success_rate` 仍为 0，主要剩余差距是角速度误差仍高于 0.8 rad/s 的成功阈值。因此这是可见、较稳定的仿真行走结果，不代表所有方向和转向指令都达到任务成功标准。
+
+### 最终 checkpoint 的回放
+
+在四卡容器中回放最终策略，记录单环境 500 步：
+
+~~~bash
+cd /workspace/isaaclab
+uv run isaaclab play \
+  --rl_library rsl_rl \
+  --task Isaac-Velocity-Flat-G1 \
+  --num_envs 1 \
+  --checkpoint /workspace/isaaclab/logs/rsl_rl/g1_walk_4gpu_v1/2026-12-01_03-18-41/model_1499.pt \
+  --video \
+  --video_length 500 \
+  --viz newton_gl
+~~~
+
+视频位于 `.../videos/play/clip_model_1499_0000.mp4`，共 500 帧、1920×1080，约 574 KB；抽查 0、2、4、6、8 和 9.98 秒的画面，G1 保持直立并在地面上迈步移动。视频和检查帧表均保存在：
+
+~~~text
+/mnt/S63UNT0XB06977/.light_workspace/robot/experiments/isaaclab_g1/logs/rsl_rl/g1_walk_4gpu_v1/2026-12-01_03-18-41/videos/play/
+~~~
+
+回放前四卡容器未安装视频编码依赖；在当前容器 Python 环境安装了 `moviepy 1.0.3`、`imageio-ffmpeg 0.8.2` 和 `proglog 0.1.12`。该安装只存在于容器可写层，容器重建后可能需要重新安装。无 DISPLAY 时 Newton viewer 使用 EGL headless 模式；CUDA/OpenGL 互操作不可用的 Warp 304 警告随后自动回退到拷贝路径，本次视频仍成功生成。
+
+## 15. 四卡渐进训练 G1 至 3 m/s（2026-12-01）
+
+### 目标和方法
+
+本实验从上一轮已验证的 1.1 m/s 校准策略 `model_4006.pt` 继续训练，目标是在 Isaac Lab 的平地 G1 速度跟踪任务中达到 **3 m/s 的机身实测前向速度**。原任务的 `lin_vel_x` 命令范围为 0–1 m/s，因此训练时通过 Hydra 命令行覆盖范围，未改动容器内共享的 Isaac Lab 源码。
+
+训练采用渐进式速度上限：1.5 → 2.0 → 2.5 → 3.0 → 3.5 m/s。每阶段从上一个阶段 checkpoint 续训 500 轮，依次增加每张 GPU 的并行环境数（256、512、1,024、2,048、2,048）。最后用固定 3.2 m/s 命令测量机身速度，使测试速度落在最后阶段训练过的 0–3.5 m/s 命令范围内。
+
+### 分阶段结果
+
+| 阶段命令上限 | 每卡环境数 | 轮数 | 训练时间 | 最终 checkpoint | 固定命令回放实测 | 回放速度标准差 | 平均命令跟踪误差 |
+|---:|---:|---:|---:|---|---:|---:|---:|
+| 1.5 m/s | 256 | 500 | 176.78 s | `model_4505.pt` | 1.314 m/s（命令 1.5） | 0.033 m/s | 0.189 m/s |
+| 2.0 m/s | 512 | 500 | 194.91 s | `model_5004.pt` | 1.849 m/s（命令 2.0） | 0.038 m/s | 0.154 m/s |
+| 2.5 m/s | 1,024 | 500 | 231.97 s | `model_5503.pt` | 2.326 m/s（命令 2.5） | 0.034 m/s | 0.176 m/s |
+| 3.0 m/s | 2,048 | 500 | 296.97 s | `model_6002.pt` | 2.881 m/s（命令 3.0） | 0.061 m/s | 0.122 m/s |
+| 3.5 m/s | 2,048 | 500 | 294.38 s | `model_6501.pt` | **3.130 m/s（命令 3.2）** | 0.043 m/s | 0.077 m/s |
+
+速度测量在 500 个仿真步中先运行 50 步作为起步段，统计后 450 步的机身局部坐标平面线速度。最终策略的前向均速为 3.1297 m/s，侧向均速为 -0.0149 m/s，平面合速度为 3.1298 m/s；因此本次**仿真回放实测超过 3 m/s 目标**。五阶段训练累计约 1,195 秒（19 分 55 秒），不包括各次 Isaac 仿真启动和独立回放初始化时间。
+
+训练日志中的末轮 success_rate 依次为 0.625、1.000、1.000、1.000、1.000。末轮统计是训练期间随机命令分布的汇总；是否达到指定速度以右侧的固定命令回放测量为准。
+
+### 最终模型和日志
+
+- 最终 checkpoint：`/mnt/S63UNT0XB06977/.light_workspace/robot/experiments/isaaclab_g1/logs/rsl_rl/g1_run_3mps_curriculum_v1/2026-12-01_06-40-40_stage5_max3p5/model_6501.pt`
+- 训练和评估日志目录：`/mnt/S63UNT0XB06977/.light_workspace/robot/experiments/isaaclab_g1/logs/`
+- 训练实验目录：`/mnt/S63UNT0XB06977/.light_workspace/robot/experiments/isaaclab_g1/logs/rsl_rl/g1_run_3mps_curriculum_v1/`
+- 最终评估日志：`g1_run_3mps_stage5_eval_3p2mps_2026-12-01.log`
+- 逐秒 GPU 监控日志：`g1_run_3mps_gpu_dmon_stage5_2026-12-01.log`
+
+五阶段通过 `train_multigpu --num_gpus 4 --rl_library rsl_rl` 在 `isaaclab_g1_train_4gpu` 中运行。每个 worker 绑定一张宿主机 L20；实验目录内 `rank_1`、`rank_2`、`rank_3` 保存其余 worker 的配置和日志。环境命令范围通过 Hydra 覆盖，例如：
+
+~~~bash
+uv run isaaclab train_multigpu \
+  --num_gpus 4 \
+  --rl_library rsl_rl \
+  --task Isaac-Velocity-Flat-G1 \
+  --num_envs 2048 \
+  --max_iterations 500 \
+  --experiment_name g1_run_3mps_curriculum_v1 \
+  --run_name stage5_max3p5 \
+  --checkpoint /workspace/isaaclab/logs/rsl_rl/g1_run_3mps_curriculum_v1/2026-12-01_06-32-14_stage4_max3p0/model_6002.pt \
+  'env.commands.base_velocity.ranges.lin_vel_x=[0.0,3.5]'
+~~~
+
+### 四张 GPU 的使用情况
+
+四张 L20 都参与了每阶段的分布式训练，利用率会随仿真采样和 PPO 更新变化，因此不会每个采样点都保持相同百分比。3.5 m/s 阶段逐秒监控约 293 个样本的平均 SM 利用率：GPU 0 为 65.1%，GPU 1 为 66.9%，GPU 2 为 67.6%，GPU 3 为 67.7%；最高观测约 84%–85%。该阶段显存约 2.0–3.0 GiB / 每卡 45 GiB。结论是四卡都在工作，但没有持续跑满；本次以达到训练目标为优先，没有继续无条件增加环境数来追求 100% 利用率。
+
+### 遇到的问题和处理
+
+1. **多卡入口拒绝 `--headless`：** 首次启动因 `train_multigpu` 不接受该参数而退出，未进入 GPU 训练。去掉 `--headless` 后，使用相同任务参数成功启动。
+2. **首次 1.5 m/s 回放使用了错误 checkpoint 路径：** 指向了校准实验目录下不存在的 `model_4505.pt`，导致 `FileNotFoundError`。随后修正为本次 curriculum 目录中的 `model_4505.pt` 并完成测量。
+3. **Warp CUDA/OpenGL 互操作警告：** 有视频的回放报告 Warp 304，随后自动退回 GPU 与 OpenGL buffer 之间的拷贝路径。该警告没有阻止速度数据采集。最终几次固定速度测量关闭视频和可视化，直接采集状态速度，减少渲染干扰。
+
+### 结果边界
+
+这是 Isaac Lab 3.0.0、Newton MuJoCo-Warp 后端、平地任务中的仿真速度结果，不是实体 G1 的实机运行或安全验证。策略和 3.2 m/s 命令适用于本次仿真配置；部署到真机前仍需单独做模型适配、限幅、保护逻辑和低速到高速的实机验证。
 
 ## 参考资料
 
 - [Isaac Lab v3.0.0 发布说明](https://github.com/isaac-sim/IsaacLab/releases/tag/v3.0.0)
 - [Isaac Lab G1 动作跟踪指南（滚动更新的 main 文档）](https://isaac-sim.github.io/IsaacLab/main/source/how-to/train_g1_motion_tracking.html)
-- [Isaac Lab 多 GPU 训练](https://isaac-sim.github.io/IsaacLab/main/source/features/multi_gpu.html)
+- [Isaac Lab 多 GPU 训练](https://docs.nvidia.com/isaaclab/3.0/features/multi-gpu-and-multi-node-training)
