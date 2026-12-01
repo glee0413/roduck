@@ -2,6 +2,8 @@
 
 更新日期：2026-11-30
 
+> 需要逐步学习并复现已完成的 1,500 轮行走训练？请先看[详细训练手册](lh202-g1-walking-training-manual.md)。本文件保留环境概览、动作模仿前置条件和多 GPU 说明；其中的冒烟训练记录与详细手册里的完整实验是不同运行。
+
 ## 现有环境
 
 - 训练容器：`isaaclab_g1_train`，镜像 `nvcr.io/nvidia/isaac-lab:3.0.0-kitless`。
@@ -117,3 +119,36 @@ uv run isaaclab train \
 ### 效果边界
 
 这次试跑验证了**资产下载、Newton MuJoCo-Warp GPU 仿真、RSL-RL 更新和持久化 checkpoint** 的运行链路。20 次迭代只是冒烟测试，策略没有学会稳定行走：最后记录的 `Mean reward` 约 `-5.96`、`Metrics/success_rate` 为 `0.0`、`Episode_Termination/base_contact` 为 `1.0`。这不是有效步态训练结果。参考动作模仿任务仍受上文所述任务版本缺失限制，尚未运行。
+
+## G1 平地行走实验（2026-11-30）
+
+### 实验配置与产物
+
+- 任务：`Isaac-Velocity-Flat-G1`，RSL-RL PPO，Newton MuJoCo-Warp。
+- 设备：训练容器内 `cuda:0`（宿主机 GPU 1，NVIDIA L20，46 GB）。
+- 规模：128 个并行环境，配置默认的 1,500 轮；每轮 24 步，共 4,608,000 个环境步。
+- 训练耗时：日志记录 `523.83` 秒（约 8 分 44 秒）；进程正常退出。
+- 训练日志：`/mnt/S63UNT0XB06977/.light_workspace/robot/experiments/isaaclab_g1/logs/manual_g1_walk_experiment_2026-11-30.log`。
+- 运行目录：`/mnt/S63UNT0XB06977/.light_workspace/robot/experiments/isaaclab_g1/logs/rsl_rl/g1_walk_experiment/2026-11-30_13-19-57/`；包含每 50 轮的 checkpoint、参数快照和 TensorBoard event。
+- 最终 checkpoint：`model_1499.pt`（约 2.0 MB）；回放时导出 `exported/policy.pt` 和 `exported/policy.onnx`。
+- 单环境回放：使用最终 checkpoint 运行 500 步（10 秒），视频为 `videos/play/clip_model_1499_0000.mp4`（约 438 KB，1920×1080）。抽查多个时间点的画面，机器人保持站立并有向前移动/迈步；这只证明该回放片段能运行，不等同于稳健策略验证。
+
+### 训练指标和结论
+
+| 指标 | 第 0 轮 | 第 1,499 轮 |
+|---|---:|---:|
+| Mean episode length | 11.67 | 591.61 |
+| `track_lin_vel_xy_exp` | 0.0005 | 0.1351 |
+| `error_vel_xy` | 1.0298 | 0.8037 |
+| `success_rate` | 0.0833 | 0.0000 |
+| `base_contact` 终止率 | 0.0003 | 0.7858 |
+
+综合训练指标和 10 秒单环境视频，结论是**训练和回放链路有效，策略出现了向前迈步行为，但策略尚未收敛到稳定可靠的行走**。末轮 `base_contact` 终止率仍约 78.6%、成功率为 0；不要把该 checkpoint 当作可部署策略。Mean reward 为按 episode 累积的量，episode 变长后其数值会受到更多逐步惩罚项影响，不能单独用它判断策略变好或变差。
+
+### 实验期间问题与处理
+
+1. **远程 USD 资源下载失败**：主机和容器不能直连资产站 DNS。训练进程临时设置 `http_proxy`、`https_proxy` 为 `http://127.0.0.1:7890` 后成功下载；未改变容器全局配置。
+2. **视频回放缺少 MoviePy**：首次回放在创建录制器时因缺少 `moviepy` 退出。按 Isaac Lab 异常提示，在训练容器 Python 环境安装 `moviepy<2`（实际版本 1.0.3；另安装 `imageio-ffmpeg 0.8.2`、`proglog 0.1.12`）后重试成功。此安装位于当前容器可写层，重建容器后需重新安装或把 video extra 固化到镜像。
+3. **CUDA/OpenGL buffer 互操作不可用**：回放日志报 Warp CUDA error 304，随后明确回退为设备间拷贝，视频仍完整生成。该警告未阻止本次回放；若之后需要更快的视频渲染，再单独配置图形驱动能力。
+
+成功回放日志：`/mnt/S63UNT0XB06977/.light_workspace/robot/experiments/isaaclab_g1/logs/manual_g1_walk_experiment_playback_retry_2026-11-30.log`。首次因 MoviePy 缺失而失败的日志为 `manual_g1_walk_experiment_playback_2026-11-30.log`。
