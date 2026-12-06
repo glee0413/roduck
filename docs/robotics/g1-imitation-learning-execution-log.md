@@ -374,17 +374,38 @@ cd /workspace/isaaclab
 
 **缺失项发现**：`g1_jump_and_turn.npz` 不在本地资产目录，`manifest.yaml` 也没有列出该文件。官方文档把它列为默认 clip，但当前本地资产集只包含 `spinkick / walk / run / cartwheel / speed_vault / cr7_grounded`。
 
-尝试补下载失败：
+使用本地 `http://127.0.0.1:7890` 代理进一步核查：
 
 ```text
-container 内 127.0.0.1:7890 代理连接被拒绝
-host 上 127.0.0.1:7890 代理连接被拒绝
-container 内直接访问 S3 域名 DNS 解析失败
+GET .../Motions/G1/v1/g1_walk.npz             -> 200, 579459 bytes
+GET .../Motions/G1/v1/g1_jump_and_turn.npz    -> 404
+GET .../Motions/G1/v1/g1_jump_and_turn.NPZ    -> 404
+GET .../Motions/G1/v1/g1_jump_turn.npz        -> 404
 ```
 
-因此本次用本地已有的 `g1_cr7_grounded.npz` 作为第六条本地 clip 完成 smoke；`g1_jump_and_turn.npz` 留待代理/网络恢复后补下载。
+列出官方 S3 目录 `Assets/Isaac/6.2/Isaac/IsaacLab/Motions/G1/`，只有 8 个对象：
 
-**结论**：本地 6 条 clip（walk、run、spinkick、speed_vault、cartwheel、cr7_grounded）全部可加载并完成 20 轮训练；官方 `jump_and_turn` 缺失是资产问题，不是代码/任务问题。
+```text
+v1/README.txt
+v1/SHA256SUMS
+v1/g1_cartwheel.npz
+v1/g1_cr7_grounded.npz
+v1/g1_run.npz
+v1/g1_speed_vault.npz
+v1/g1_spinkick.npz
+v1/g1_walk.npz
+```
+
+6.3 目录内容相同。官方 `README.txt` 明确写的是 “Upload the six NPZ files”，并列出六条：`g1_cartwheel`、`g1_cr7_grounded`、`g1_run`、`g1_speed_vault`、`g1_spinkick`、`g1_walk`；`SHA256SUMS` 也只有这六个 NPZ。
+
+同时，GitHub `main` 分支的 `config/g1/env_cfg.py` 仍然把默认 `motion_file` 指向 `g1_jump_and_turn.npz`，文档表格也列出该文件。这说明是**上游代码/文档与实际发布资产不一致**：代码引用了尚未上传的 NPZ，不是代理或网络问题。
+
+因此本次用本地已有的 `g1_cr7_grounded.npz` 作为第六条本地 clip 完成 smoke。当前有两条可行路线：
+
+1. **使用官方 6.2 实际默认**：`g1_cr7_grounded.npz`（本地任务配置的真实默认），已 smoke 通过。
+2. **生成替代的 jump-and-turn**：从 LAFAN1 / BONES-SEED 等来源取一个跳转动作，按官方 NPZ schema（29 joints、30 bodies、50 Hz、WXYZ）转换，并明确标注为“派生替代”，不能称为官方 `g1_jump_and_turn.npz`。
+
+**结论**：本地 6 条 clip（walk、run、spinkick、speed_vault、cartwheel、cr7_grounded）全部可加载并完成 20 轮训练；官方 `jump_and_turn` 在 6.2/6.3 资产包中未发布，属于上游资产缺失。
 
 ## 5. 关键发现与裁决
 
@@ -397,7 +418,7 @@ container 内直接访问 S3 域名 DNS 解析失败
 | R5 | `play.py` 也不接受 `--headless` | 与 `train.py` 相同，容器默认无头运行 | 回放/录像命令不要带 `--headless`；否则 Hydra 报 unrecognized arguments |
 | R6 | 自定义评测脚本需要 `torch.inference_mode()` 包裹主函数 | 否则 `reward_manager.compute` 的 `out=` 与 policy 输出的 grad 冲突，报 `mul(): functions with out=... don't support automatic differentiation` | 去掉该装饰器会导致评测在第一步失败 |
 | R7 | 评测使用 32 环境 × 3 seeds、`sampling_mode=start` | 覆盖不同随机种子，且每条 episode 从 clip 起点开始，便于比较 | 这不是训练分布评估；训练用 adaptive sampling，指标会略有差异 |
-| R8 | `g1_jump_and_turn.npz` 本地缺失，用 `g1_cr7_grounded.npz` 补第六条本地 smoke | 本地资产集没有该文件，容器/主机代理均不可达，无法补下载 | Phase 1 的“官方六条 clip”仍缺 1 条；需在代理恢复后补下载，不能把 cr7 当作 jump_and_turn 的替代指标 |
+| R8 | `g1_jump_and_turn.npz` 在官方 6.2/6.3 资产包中未发布（404），用 `g1_cr7_grounded.npz` 补第六条本地 smoke | 本地 7890 代理本身可用（`g1_walk.npz` 返回 200）；S3 目录和 SHA256SUMS 只有六个 NPZ，README 也写“six NPZ files”；但 `main` 的 `env_cfg.py` 和文档仍引用 jump_and_turn，属于上游代码/文档与资产不一致 | Phase 1 的“官方六条 clip”仍缺 1 条；不能把 cr7 当作 jump_and_turn 的指标替代；需要上游补发布或自行生成派生替代 |
 
 ## 6. 产物路径
 
