@@ -1,0 +1,436 @@
+# G1 模仿学习执行记录
+
+- 执行日期：2026-12-06
+- 执行人：OpenCode agent（inline execution）
+- 关联计划：`docs/superpowers/plans/2026-12-06-g1-imitation-learning-data-plan.md`
+- 目标：按计划完成 Phase 0/1 的最小闭环——环境自检、`Isaac-Motion-Tracking-G1` smoke、`g1_walk.npz` 单 clip baseline、评测准备，并完整记录训练方案、环境修改、命令和执行效果。
+
+## 1. 环境基线
+
+### 1.1 主机与 GPU
+
+```text
+host: adas-NF5280-M7-A0-R0-00
+GPU: 4 × NVIDIA L20, 46,068 MiB each
+start state: 4 MiB used per GPU, idle
+```
+
+### 1.2 容器与运行时
+
+```text
+container: isaaclab_g1_nohands_getup_v1_sim62
+Isaac Lab: 3.1.0
+source commit: ed56359bbd95f892c93860559fc74c7dead41e90
+venv: /workspace/isaaclab/.venv
+python: /workspace/isaaclab/.venv/bin/python (3.12)
+torch.cuda.is_available(): True
+torch.cuda.device_count(): 4
+```
+
+容器挂载：
+
+```text
+/mnt/S63UNT0XB06977/.light_workspace/robot/experiments/isaaclab_g1/g1_nohands_getup_v1/logs -> /workspace/isaaclab/logs
+/mnt/S63UNT0XB06977/.light_workspace/robot/experiments/isaaclab_g1/g1_nohands_getup_v1/data -> /workspace/isaaclab/data_storage
+/mnt/S63UNT0XB06977/.light_workspace/robot/experiments/isaaclab_g1/g1_nohands_getup_v1/cache_uv -> /workspace/isaaclab/.cache/uv
+/mnt/S63UNT0XB06977/.light_workspace/robot/experiments/isaaclab_g1/g1_nohands_getup_v1/cache_warp -> /workspace/isaaclab/.cache/warp
+/mnt/S63UNT0XB06977/.light_workspace/robot/experiments/isaaclab_g1/g1_nohands_getup_v1/tools -> /workspace/tools
+/home/gaoliang/conspace/robot/assets -> /workspace/assets
+/mnt/S63UNT0XB06977/.light_workspace/robot/experiments/isaaclab_g1/g1_nohands_getup_v1/isaaclab_main -> /workspace/isaaclab
+```
+
+### 1.3 环境修改
+
+本次执行**没有修改 Isaac Lab 源码、任务配置、机器人资产或容器配置**。只新增了两个可复现启动脚本：
+
+```text
+/workspace/isaaclab/scripts/run_g1_motion_tracking_walk_smoke.sh
+/workspace/isaaclab/scripts/run_g1_motion_tracking_walk_baseline.sh
+```
+
+代理变量只在训练 shell 内设置，未写入容器全局配置：
+
+```bash
+export http_proxy=http://127.0.0.1:7890
+export https_proxy=http://127.0.0.1:7890
+export HTTP_PROXY=http://127.0.0.1:7890
+export HTTPS_PROXY=http://127.0.0.1:7890
+```
+
+## 2. Step 1：任务与数据自检
+
+### 2.1 命令
+
+```bash
+podman exec -i isaaclab_g1_nohands_getup_v1_sim62 bash -s <<'EOF'
+cd /workspace/isaaclab
+grep -R -n "Isaac-Motion-Tracking-G1" source/isaaclab_tasks --include="*.py" | head -20
+ls -lh /workspace/assets/motions/unitree_g1/isaac_lab_6.2/v1/
+/workspace/isaaclab/.venv/bin/python -c 'import torch; print(torch.cuda.is_available(), torch.cuda.device_count())'
+EOF
+```
+
+### 2.2 结果
+
+任务注册存在：
+
+```text
+source/isaaclab_tasks/isaaclab_tasks/core/motion_tracking/config/g1/__init__.py:13:
+id="Isaac-Motion-Tracking-G1"
+```
+
+同时存在 `NoHands`、`NoHands-V2` 到 `NoHands-V14` 等独立任务。本次使用官方通用任务 `Isaac-Motion-Tracking-G1`，不使用 V10–V15 的起身任务，避免影响已有实验。
+
+动作文件：
+
+```text
+g1_cartwheel.npz       306K
+g1_cr7_grounded.npz    354K
+g1_run.npz             554K
+g1_speed_vault.npz     240K
+g1_spinkick.npz        582K
+g1_walk.npz            566K
+manifest.yaml          2.9K
+```
+
+`g1_walk.npz` 结构：
+
+```text
+keys: joint_names, body_names, fps, joint_pos, joint_vel,
+      body_pos_w, body_quat_w, body_lin_vel_w, body_ang_vel_w
+joint_pos: (400, 29) float32
+body_pos_w: (400, 30, 3) float32
+body_quat_w: (400, 30, 4) float32
+fps: 50
+```
+
+`manifest.yaml` 记录：29-DoF G1、无灵巧手、50 Hz、`body_quat_w` 为 WXYZ、`joint_pos` 单位 rad。`MotionLoader` 内部会把 WXYZ 转成 Isaac Lab 的 XYZW，因此数据格式匹配。
+
+### 2.3 结论
+
+- 任务注册：通过。
+- 动作文件：通过。
+- GPU：4 × L20，通过。
+- 数据格式：通过。
+- 未发现需要修改环境的前提条件。
+
+## 3. Step 2：20 轮 smoke
+
+### 3.1 首次尝试与失败
+
+首次脚本使用了 `--headless`：
+
+```bash
+/workspace/isaaclab/.venv/bin/python scripts/reinforcement_learning/train.py \
+  --rl_library rsl_rl \
+  --task Isaac-Motion-Tracking-G1 \
+  --num_envs 128 \
+  --max_iterations 20 \
+  --headless \
+  --experiment_name g1_motion_tracking_walk_smoke \
+  env.commands.motion.motion_file=/workspace/assets/motions/unitree_g1/isaac_lab_6.2/v1/g1_walk.npz
+```
+
+结果：
+
+```text
+train.py: error: unrecognized arguments: --headless
+```
+
+原因：该 3.1.0 统一 CLI 的 `train.py` 没有注册 `--headless`；容器本身以无头模式运行。失败日志保留在：
+
+```text
+/workspace/isaaclab/logs/manual_g1_motion_tracking_walk_smoke_2026-12-06_09-02-08.log
+```
+
+### 3.2 修正后命令
+
+```bash
+cd /workspace/isaaclab
+/workspace/isaaclab/.venv/bin/python scripts/reinforcement_learning/train.py \
+  --rl_library rsl_rl \
+  --task Isaac-Motion-Tracking-G1 \
+  --num_envs 128 \
+  --max_iterations 20 \
+  --experiment_name g1_motion_tracking_walk_smoke \
+  env.commands.motion.motion_file=/workspace/assets/motions/unitree_g1/isaac_lab_6.2/v1/g1_walk.npz
+```
+
+### 3.3 结果
+
+```text
+run dir: /workspace/isaaclab/logs/rsl_rl/g1_motion_tracking_walk_smoke/2026-12-06_09-03-03/
+task: Isaac-Motion-Tracking-G1
+num_envs: 128
+max_iterations: 20
+total steps: 61,440
+steps/s: 6,964
+training time: 14.96 s
+checkpoint: model_0.pt, model_19.pt (6.5 MB each)
+params: params/agent.yaml, params/env.yaml
+```
+
+末轮指标（随机策略，只用于验证链路，不代表学会行走）：
+
+```text
+Mean reward: 0.37
+Mean episode length: 23.13
+Metrics/motion/error_anchor_pos: 0.2817
+Metrics/motion/error_anchor_rot: 1.0587
+Metrics/motion/error_body_pos: 0.2424
+Metrics/motion/error_body_rot: 0.8014
+Metrics/motion/error_joint_pos: 1.6546
+Episode_Termination/ee_body_pos: 0.8011
+Episode_Termination/motion_end: 0.0785
+```
+
+`params/env.yaml` 确认：
+
+```yaml
+motion_file: /workspace/assets/motions/unitree_g1/isaac_lab_6.2/v1/g1_walk.npz
+```
+
+### 3.4 结论
+
+Step 2 通过：任务、动作加载、观测/动作维度、PPO 更新、checkpoint、参数快照都正常。末轮 `ee_body_pos` 终止率高是因为策略只训练了 20 轮，属于预期。
+
+## 4. Step 3：4 卡 3,000 轮 baseline
+
+### 4.1 执行裁决
+
+计划原始建议是“单卡 2K–5K 轮”。按 smoke 的吞吐估算，单卡 2,048 环境 × 3,000 轮约需 7 小时；为在合理时间内得到第一版 baseline，改用项目已验证的 4 卡启动器，每卡 2,048 环境，总并行 8,192 环境。该裁决的成本是：本次不是单卡 scaling 基准；收益是约 31 分钟即可得到可比较的 tracking baseline。
+
+### 4.2 启动脚本
+
+`/workspace/isaaclab/scripts/run_g1_motion_tracking_walk_baseline.sh`：
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+cd /workspace/isaaclab
+export http_proxy=http://127.0.0.1:7890
+export https_proxy=http://127.0.0.1:7890
+export HTTP_PROXY=http://127.0.0.1:7890
+export HTTPS_PROXY=http://127.0.0.1:7890
+RUN_TS=${RUN_TS:-$(date -u +%Y-%m-%d_%H-%M-%S)}
+NUM_ENVS=${NUM_ENVS:-2048}
+MAX_ITERATIONS=${MAX_ITERATIONS:-3000}
+RUN_NAME=${RUN_NAME:-walk_4gpu_2048env}
+EXPERIMENT_NAME=${EXPERIMENT_NAME:-g1_motion_tracking_walk_baseline}
+LOG=${LOG:-/workspace/isaaclab/logs/manual_g1_motion_tracking_walk_baseline_${RUN_TS}.log}
+echo "RUN_TS=${RUN_TS}" | tee "$LOG"
+echo "CMD: multigpu.py --task Isaac-Motion-Tracking-G1 --num_envs ${NUM_ENVS} --max_iterations ${MAX_ITERATIONS} --experiment_name ${EXPERIMENT_NAME} --run_name ${RUN_NAME} env.commands.motion.motion_file=/workspace/assets/motions/unitree_g1/isaac_lab_6.2/v1/g1_walk.npz" | tee -a "$LOG"
+set -o pipefail
+/workspace/isaaclab/.venv/bin/python -m torch.distributed.run \
+  --nproc_per_node 4 --local_ranks_filter 0 \
+  /workspace/isaaclab/source/isaaclab_rl/isaaclab_rl/entrypoints/multigpu.py \
+  --rl_library rsl_rl --task Isaac-Motion-Tracking-G1 \
+  --num_envs "$NUM_ENVS" --max_iterations "$MAX_ITERATIONS" \
+  --experiment_name "$EXPERIMENT_NAME" --run_name "$RUN_NAME" \
+  --run_timestamp "$RUN_TS" --distributed \
+  env.commands.motion.motion_file=/workspace/assets/motions/unitree_g1/isaac_lab_6.2/v1/g1_walk.npz \
+  2>&1 | tee -a "$LOG"
+```
+
+启动命令：
+
+```bash
+cd /workspace/isaaclab
+nohup bash /workspace/isaaclab/scripts/run_g1_motion_tracking_walk_baseline.sh \
+  > /workspace/isaaclab/logs/wrapper_g1_motion_tracking_walk_baseline.log 2>&1 &
+```
+
+### 4.3 训练配置
+
+```text
+task: Isaac-Motion-Tracking-G1
+motion: /workspace/assets/motions/unitree_g1/isaac_lab_6.2/v1/g1_walk.npz
+algorithm: RSL-RL PPO
+GPUs: 4
+num_envs: 2048 per GPU (8192 total)
+max_iterations: 3000
+num_steps_per_env: 24
+control rate: 50 Hz
+physics rate: 200 Hz (decimation 4, sim.dt 0.005)
+episode_length_s: 10.0
+actor/critic hidden dims: 512 / 256 / 128
+learning rate: 1e-3, adaptive
+save_interval: 500
+```
+
+### 4.4 训练结果（已完成）
+
+```text
+start: 2026-12-06 09:04:22 UTC
+iterations: 3000/3000
+training time: 1847.63 s (30.8 min)
+throughput: 319,484 steps/s
+iteration time: ~0.62 s
+GPU: 4 × L20, ~53–60% utilization, ~3,075 MiB per GPU, 145–166 W
+```
+
+末轮（iteration 2999）指标：
+
+```text
+Mean reward: 16.94
+Mean episode length: 199.43
+Metrics/motion/error_anchor_pos: 0.1962
+Metrics/motion/error_anchor_rot: 0.0498
+Metrics/motion/error_body_pos: 0.0168
+Metrics/motion/error_body_rot: 0.0677
+Metrics/motion/error_joint_pos: 0.2959
+Episode_Termination/time_out: 0.0000
+Episode_Termination/motion_end: 1.0000
+Episode_Termination/anchor_pos: 0.0000
+Episode_Termination/anchor_ori: 0.0000
+Episode_Termination/ee_body_pos: 0.0000
+```
+
+训练使用 adaptive sampling，episode 从 clip 的随机相位开始，因此平均 episode 长度约 200 步（4 s）是“剩余 clip 长度”，不是完整 8 s。`motion_end=1.0` 表示所有 episode 都到达了 clip 末尾，而不是跌倒或跟踪失败。
+
+### 4.5 确定性评测（sampling_mode=start）
+
+评测脚本：`/workspace/isaaclab/scripts/eval_g1_motion_tracking.py`
+
+配置：32 环境 × 3 seeds（42 / 123 / 2026），`sampling_mode=start`，每个环境跑完整 clip，使用训练环境配置（`--train_env_cfg`）。
+
+| 指标 | seed 42 | seed 123 | seed 2026 |
+|---|---:|---:|---:|
+| 完成 episode | 32/32 | 32/32 | 32/32 |
+| mean reward | 36.66 | 36.99 | 36.52 |
+| mean duration (s) | 8.000 | 8.000 | 8.000 |
+| `motion_end` | 1.000 | 1.000 | 1.000 |
+| `anchor_pos` (m) | 0.1910 | 0.1622 | 0.2026 |
+| `anchor_rot` (rad) | 0.0449 | 0.0452 | 0.0456 |
+| `body_pos` (m) | 0.0202 | 0.0202 | 0.0203 |
+| `body_rot` (rad) | 0.0788 | 0.0785 | 0.0792 |
+| `joint_pos` (rad) | 0.4343 | 0.4315 | 0.4346 |
+| `joint_vel` (rad/s) | 2.99 | 2.92 | 2.99 |
+| foot slip proxy (m/s) | 0.416 | 0.413 | 0.418 |
+| torque peak mean (Nm) | 84.49 | 74.55 | 77.64 |
+| joint velocity peak mean (rad/s) | 11.64 | 10.88 | 11.31 |
+
+观察：
+
+- **完成率**：96/96 episode 完成 8 秒 walk clip，`motion_end=1.0`，没有 `anchor_pos`、`anchor_ori`、`ee_body_pos` 失败。
+- **body tracking**：`body_pos` 约 2 cm，`body_rot` 约 0.079 rad，说明身体/末端整体跟随较好。
+- **joint tracking**：`joint_pos` 约 0.43 rad，仍有明显提升空间；这也是后续需要重点看的指标。
+- **root/anchor**：`anchor_pos` 约 0.16–0.20 m，说明根节点/锚点存在累积漂移；后续可加大 anchor 奖励或检查参考根轨迹。
+- **foot slip proxy**：约 0.41 m/s，当前代理用“足部高度 < 8 cm”判定接触，不是接触传感器，数值偏高，需后续用真实接触力校准。
+- **执行器代理**：峰值力矩均值 74–85 Nm，峰值关节速度 10.9–11.6 rad/s；需要后续按关节拆分，和 G1 各关节限位逐项对照。
+
+### 4.6 回放视频
+
+```text
+path: /workspace/isaaclab/logs/rsl_rl/g1_motion_tracking_walk_baseline/2026-12-06_09-04-22_walk_4gpu_2048env/videos/play/clip_model_2999_0000.mp4
+frames: 500
+duration: 10 s
+num_envs: 1
+seed: 42
+sampling_mode: start
+```
+
+回放命令（注意：`play.py` 同样不接受 `--headless`，容器默认无头运行）：
+
+```bash
+cd /workspace/isaaclab
+/workspace/isaaclab/.venv/bin/python scripts/reinforcement_learning/play.py \
+  --rl_library rsl_rl \
+  --task Isaac-Motion-Tracking-G1 \
+  --checkpoint /workspace/isaaclab/logs/rsl_rl/g1_motion_tracking_walk_baseline/2026-12-06_09-04-22_walk_4gpu_2048env/model_2999.pt \
+  --num_envs 1 --seed 42 --video --video_length 500 \
+  env.commands.motion.motion_file=/workspace/assets/motions/unitree_g1/isaac_lab_6.2/v1/g1_walk.npz \
+  env.commands.motion.sampling_mode=start
+```
+
+### 4.7 Step 3/4 结论
+
+- 3,000 轮 baseline 已完成，checkpoint `model_2999.pt` 可作为后续多 clip 训练的对照。
+- 确定性评测 96/96 完成，body tracking 很好，joint tracking 中等，anchor 漂移和 foot slip 是下一步重点。
+- 评测脚本已可复用：支持指定 checkpoint、motion file、seed、环境数，输出 JSON。
+- 下一步应扩到 `g1_run.npz`、`g1_spinkick.npz`、`g1_cartwheel.npz`、`g1_jump_and_turn.npz`，再进入 LAFAN1 + GMR。
+
+## 5. 关键发现与裁决
+
+| 编号 | 发现/裁决 | 理由 | 错误代价 |
+|---|---|---|---|
+| R1 | `train.py` 不接受 `--headless` | 3.1.0 统一 CLI 未注册该参数；容器默认无头运行 | 若某环境必须显式无头，需要改用 `play.py` 或 Kit 启动参数；本次日志证明默认无头可运行 |
+| R2 | baseline 改用 4 卡而不是单卡 | 单卡 2,048 环境 × 3,000 轮约 7 小时；4 卡约 31 分钟 | 本次不是单卡 scaling 基准；不影响 tracking 策略本身的质量判断 |
+| R3 | `env.yaml` 中 `source_fps=30` 不改变本次 NPZ 的时间尺度 | `MotionLoader` 对完整 NPZ 直接读取文件内 `fps=50`，只有 pose-only CSV/NPY 才使用 `source_fps` | 后续使用 CSV/NPY 时必须显式设置 `source_fps`，否则会错误重采样 |
+| R4 | 使用通用任务 `Isaac-Motion-Tracking-G1`，不碰 V10–V15 | 保持已有起身实验隔离 | 通用任务与 V12 的奖励/终止不同，不能直接比较 get-up 指标 |
+| R5 | `play.py` 也不接受 `--headless` | 与 `train.py` 相同，容器默认无头运行 | 回放/录像命令不要带 `--headless`；否则 Hydra 报 unrecognized arguments |
+| R6 | 自定义评测脚本需要 `torch.inference_mode()` 包裹主函数 | 否则 `reward_manager.compute` 的 `out=` 与 policy 输出的 grad 冲突，报 `mul(): functions with out=... don't support automatic differentiation` | 去掉该装饰器会导致评测在第一步失败 |
+| R7 | 评测使用 32 环境 × 3 seeds、`sampling_mode=start` | 覆盖不同随机种子，且每条 episode 从 clip 起点开始，便于比较 | 这不是训练分布评估；训练用 adaptive sampling，指标会略有差异 |
+
+## 6. 产物路径
+
+### 6.1 Smoke
+
+```text
+run dir: /workspace/isaaclab/logs/rsl_rl/g1_motion_tracking_walk_smoke/2026-12-06_09-03-03/
+log: /workspace/isaaclab/logs/manual_g1_motion_tracking_walk_smoke_2026-12-06_09-02-59.log
+failed log: /workspace/isaaclab/logs/manual_g1_motion_tracking_walk_smoke_2026-12-06_09-02-08.log
+checkpoint: model_19.pt
+```
+
+### 6.2 Baseline
+
+```text
+run dir: /workspace/isaaclab/logs/rsl_rl/g1_motion_tracking_walk_baseline/2026-12-06_09-04-22_walk_4gpu_2048env/
+log: /workspace/isaaclab/logs/manual_g1_motion_tracking_walk_baseline_2026-12-06_09-04-22.log
+wrapper: /workspace/isaaclab/logs/wrapper_g1_motion_tracking_walk_baseline.log
+final checkpoint: model_2999.pt
+params: params/env.yaml, params/agent.yaml
+```
+
+### 6.3 确定性评测
+
+```text
+eval script: /workspace/isaaclab/scripts/eval_g1_motion_tracking.py
+seed 42:   /workspace/isaaclab/logs/eval_g1_motion_tracking_walk_model_2999_seed42.json
+seed 123:  /workspace/isaaclab/logs/eval_g1_motion_tracking_walk_model_2999_seed123.json
+seed 2026: /workspace/isaaclab/logs/eval_g1_motion_tracking_walk_model_2999_seed2026.json
+logs:      /workspace/isaaclab/logs/eval_g1_motion_tracking_walk_model_2999_seed*.log
+```
+
+### 6.4 回放视频
+
+```text
+/workspace/isaaclab/logs/rsl_rl/g1_motion_tracking_walk_baseline/2026-12-06_09-04-22_walk_4gpu_2048env/videos/play/clip_model_2999_0000.mp4
+```
+
+## 7. 后续步骤
+
+1. ~~等 3,000 轮结束，记录末轮指标、checkpoint 和 `params/env.yaml`/`agent.yaml`。~~ 已完成。
+2. ~~用最终 checkpoint 做确定性回放（`sampling_mode=start` 或多个 seed），生成视频。~~ 已完成。
+3. ~~建立跟踪评测脚本：root/body/joint tracking error、脚滑、终止原因、力矩/速度峰值。~~ 已完成第一版。
+4. 把峰值力矩/速度拆到每个关节，和 G1 各关节限位逐项对照；用真实接触传感器校准 foot slip。
+5. 如果 walk baseline 可接受，再按计划扩到 `g1_run.npz`、`g1_spinkick.npz`、`g1_cartwheel.npz`、`g1_jump_and_turn.npz`。
+6. 之后再进入 LAFAN1 + GMR 的 Phase 2。
+
+## 8. 复现命令摘要
+
+```bash
+# 进入容器
+ssh -t lh202 'podman exec -it isaaclab_g1_nohands_getup_v1_sim62 bash'
+
+# Step 2 smoke
+cd /workspace/isaaclab
+bash scripts/run_g1_motion_tracking_walk_smoke.sh
+
+# Step 3 baseline
+cd /workspace/isaaclab
+nohup bash scripts/run_g1_motion_tracking_walk_baseline.sh \
+  > logs/wrapper_g1_motion_tracking_walk_baseline.log 2>&1 &
+```
+
+## 9. 执行状态
+
+- [x] Step 1：任务与数据自检
+- [x] Step 2：20 轮 smoke
+- [x] Step 3：3,000 轮 baseline
+- [x] Step 4：评测脚本、3 seeds 评测、回放视频
+- [ ] Step 5：扩展到更多 clip
+- [ ] Phase 2：LAFAN1 + GMR
+
+*本记录随执行继续更新。下一阶段从 `g1_run.npz` 和 `g1_spinkick.npz` 开始，再进入 LAFAN1 + GMR。*
