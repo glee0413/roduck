@@ -41,12 +41,19 @@ torch.cuda.device_count(): 4
 
 ### 1.3 环境修改
 
-本次执行**没有修改 Isaac Lab 源码、任务配置、机器人资产或容器配置**。只新增了两个可复现启动脚本：
+本次执行**没有修改 Isaac Lab 源码、任务配置、机器人资产或容器配置**。只新增了以下可复现脚本/评测工具：
 
 ```text
 /workspace/isaaclab/scripts/run_g1_motion_tracking_walk_smoke.sh
 /workspace/isaaclab/scripts/run_g1_motion_tracking_walk_baseline.sh
+/workspace/isaaclab/scripts/run_g1_motion_tracking_all_clips_smoke.sh
+/workspace/isaaclab/scripts/eval_g1_motion_tracking.py
 ```
+
+`eval_g1_motion_tracking.py` 在调试中做了两处修正：
+
+1. `create_isaaclab_env(..., convert_marl_to_single_agent=False)`：匹配当前 3.1.0 API。
+2. `@torch.inference_mode()` 包裹主函数：避免 reward manager 的 `out=` 与 policy 输出 grad 冲突。
 
 代理变量只在训练 shell 内设置，未写入容器全局配置：
 
@@ -56,6 +63,8 @@ export https_proxy=http://127.0.0.1:7890
 export HTTP_PROXY=http://127.0.0.1:7890
 export HTTPS_PROXY=http://127.0.0.1:7890
 ```
+
+但实测该 6.2 容器内 `127.0.0.1:7890` 连接被拒绝，直接 DNS 也不可用；本次训练使用本地已缓存资产，不需要联网。需要下载新动作文件时，必须先恢复可用的代理/网络。
 
 ## 2. Step 1：任务与数据自检
 

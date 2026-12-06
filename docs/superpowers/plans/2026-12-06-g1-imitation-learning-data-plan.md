@@ -2,7 +2,7 @@
 
 - 日期：2026-12-06
 - 适用环境：lh202 / Unitree G1 29-DoF（无灵巧手）/ Isaac Lab 3.0.0 与 6.2 / RSL-RL PPO / Newton MuJoCo-Warp / 4 × NVIDIA L20
-- 状态：Phase 0 已完成；Phase 1 完成 `g1_walk.npz` baseline，其余 clip 与 Phase 2+ 未开始
+- 状态：Phase 0 已完成；Phase 1 部分完成（`g1_walk.npz` 3,000 轮 baseline + 本地 6 条 clip 的 20 轮 smoke）；其余 clip baseline 与 Phase 2+ 未开始
 - 执行记录：`docs/robotics/g1-imitation-learning-execution-log.md`
 - 关联文档：
   - `docs/robotics/g1-multiskill-training-methods.md`
