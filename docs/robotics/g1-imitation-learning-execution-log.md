@@ -419,6 +419,7 @@ seed 42:   /workspace/isaaclab/logs/eval_g1_motion_tracking_walk_model_2999_seed
 seed 123:  /workspace/isaaclab/logs/eval_g1_motion_tracking_walk_model_2999_seed123.json
 seed 2026: /workspace/isaaclab/logs/eval_g1_motion_tracking_walk_model_2999_seed2026.json
 logs:      /workspace/isaaclab/logs/eval_g1_motion_tracking_walk_model_2999_seed*.log
+repo copies: artifacts/g1-motion-tracking-eval/seed42.json, seed123.json, seed2026.json
 ```
 
 ### 6.4 回放视频
