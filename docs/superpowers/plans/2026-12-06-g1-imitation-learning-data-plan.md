@@ -166,6 +166,7 @@
 - [x] 其余本地 5 条 clip 的 20 轮 smoke：`g1_run`、`g1_spinkick`、`g1_speed_vault`、`g1_cartwheel`、`g1_cr7_grounded` 全部 exit 0，checkpoint `model_19.pt`。
 - [ ] `g1_run.npz`、`g1_spinkick.npz`、`g1_speed_vault.npz`、`g1_cartwheel.npz`：各跑 2K–5K 轮 baseline。
 - [ ] `g1_jump_and_turn.npz`：官方 6.2/6.3 资产包未发布（S3 404；目录/SHA256SUMS 只有六个 NPZ），但 `main` 的 `env_cfg.py` 和文档仍引用它；需上游补发布，或从 LAFAN1/BONES-SEED 生成派生替代并明确标注。
+- [x] 替代验证：用官方 6.2 实际默认 `g1_cr7_grounded.npz`（CR7 跳跃庆祝，含跳转）跑 3,000 轮 baseline + 3 seeds 评测；从起点完成率 53–59%，仅作为跳转类动作的替代 baseline，不能替代官方 `jump_and_turn` 指标。
 - [ ] 将 G1 Dances 的 10–20 条 NPZ 转成 Isaac Lab 格式，验证加载和回放。
 - [ ] 每条 clip 记录：训练配置、checkpoint、跟踪误差、脚滑、跌倒率、视频。
 - [ ] 选出 3–5 条作为后续多 clip 训练的基线。

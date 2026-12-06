@@ -400,12 +400,91 @@ v1/g1_walk.npz
 
 同时，GitHub `main` 分支的 `config/g1/env_cfg.py` 仍然把默认 `motion_file` 指向 `g1_jump_and_turn.npz`，文档表格也列出该文件。这说明是**上游代码/文档与实际发布资产不一致**：代码引用了尚未上传的 NPZ，不是代理或网络问题。
 
+按用户建议建立反向隧道后，在 lh202 上再次验证：
+
+```bash
+# 本地执行
+ssh -R 7890:127.0.0.1:7890 -N -f -o ExitOnForwardFailure=yes lh202
+
+# lh202 上执行
+curl -x http://127.0.0.1:7890 .../g1_walk.npz
+# -> 200, 579459 bytes
+curl -x http://127.0.0.1:7890 .../g1_jump_and_turn.npz
+# -> 404, 337 bytes
+```
+
+反向隧道工作正常，证明 lh202 侧也能访问代理；404 是资产不存在。验证后已停止隧道。
+
 因此本次用本地已有的 `g1_cr7_grounded.npz` 作为第六条本地 clip 完成 smoke。当前有两条可行路线：
 
 1. **使用官方 6.2 实际默认**：`g1_cr7_grounded.npz`（本地任务配置的真实默认），已 smoke 通过。
 2. **生成替代的 jump-and-turn**：从 LAFAN1 / BONES-SEED 等来源取一个跳转动作，按官方 NPZ schema（29 joints、30 bodies、50 Hz、WXYZ）转换，并明确标注为“派生替代”，不能称为官方 `g1_jump_and_turn.npz`。
 
 **结论**：本地 6 条 clip（walk、run、spinkick、speed_vault、cartwheel、cr7_grounded）全部可加载并完成 20 轮训练；官方 `jump_and_turn` 在 6.2/6.3 资产包中未发布，属于上游资产缺失。
+
+### 4.9 官方 6.2 替代：`g1_cr7_grounded.npz` baseline
+
+由于官方 `g1_jump_and_turn.npz` 未发布，使用 6.2 资产包中实际的默认 clip `g1_cr7_grounded.npz` 作为可用替代。它是 CR7 跳跃庆祝动作，含跳跃/转体成分，但不是官方 `jump_and_turn`，不能把两者当作同一动作比较。
+
+```bash
+cd /workspace/isaaclab
+MOTION_FILE=/workspace/assets/motions/unitree_g1/isaac_lab_6.2/v1/g1_cr7_grounded.npz \
+CLIP_NAME=cr7_grounded \
+EXPERIMENT_NAME=g1_motion_tracking_cr7_grounded_baseline \
+RUN_NAME=cr7_grounded_4gpu_2048env \
+nohup bash /workspace/isaaclab/scripts/run_g1_motion_tracking_baseline.sh \
+  > /workspace/isaaclab/logs/wrapper_g1_motion_tracking_cr7_grounded_baseline.log 2>&1 &
+```
+
+配置：4 × L20、每卡 2,048 环境、3,000 轮、`g1_cr7_grounded.npz`（297 帧、50 Hz）。
+
+训练时间：1857.12 秒（约 31.0 分钟）。末轮指标：
+
+```text
+Mean reward: 10.77
+Mean episode length: 144.63
+error_anchor_pos: 0.2477
+error_body_pos:   0.0530
+error_joint_pos:  0.5056
+motion_end: 0.8501
+anchor_pos: 0.0154
+anchor_ori: 0.0000
+ee_body_pos: 0.1426
+```
+
+确定性评测（32 环境 × 3 seeds，`sampling_mode=start`）：
+
+| 指标 | seed 42 | seed 123 | seed 2026 |
+|---|---:|---:|---:|
+| 完成 episode | 32/32 | 32/32 | 32/32 |
+| `motion_end` | 0.5625 | 0.5938 | 0.5313 |
+| `anchor_pos` 终止率 | 0.1875 | 0.2500 | 0.2188 |
+| `ee_body_pos` 终止率 | 0.2500 | 0.1875 | 0.3125 |
+| mean reward | 15.98 | 16.15 | 15.47 |
+| mean duration | 4.33 s | 4.46 s | 4.26 s |
+| `anchor_pos` | 0.2737 | 0.3226 | 0.3029 |
+| `body_pos` | 0.0707 | 0.0725 | 0.0736 |
+| `body_rot` | 0.2152 | 0.2123 | 0.2183 |
+| `joint_pos` | 0.8229 | 0.8081 | 0.8357 |
+| foot slip 代理 | 0.1550 | 0.1533 | 0.1671 |
+| 峰值力矩均值 | 119.14 Nm | 114.07 Nm | 119.95 Nm |
+| 峰值关节速度均值 | 20.28 rad/s | 18.43 rad/s | 20.29 rad/s |
+
+分析：
+
+- CR7 跳转动作明显比 walk 难：从 clip 起点开始只有 53–59% 完成动作，18–31% 因末端位置失败、19–25% 因 anchor 位置失败。
+- body tracking 仍可（约 7 cm / 0.21 rad），但 joint tracking 误差约 0.82 rad，远高于 walk 的 0.43 rad。
+- 峰值力矩均值约 114–120 Nm，峰值关节速度约 18–20 rad/s；需要按关节拆分，确认是否超过 ankle 50 Nm、hip pitch 88 Nm 等限位。
+- 3,000 轮只是初步 baseline；高动态动作需要更长训练、课程/参考相位采样或更强的跟踪奖励。
+
+回放视频：
+
+```text
+/workspace/isaaclab/logs/rsl_rl/g1_motion_tracking_cr7_grounded_baseline/2026-12-06_13-11-53_cr7_grounded_4gpu_2048env/videos/play/clip_model_2999_0000.mp4
+本地副本：artifacts/g1-motion-tracking-cr7-model-2999.mp4
+```
+
+**重要边界**：`g1_cr7_grounded` 是官方 6.2 资产包中的 CR7 跳跃庆祝动作，含跳跃/转体，但不是官方 `g1_jump_and_turn`。它只能作为“跳转类动作”的可用替代 baseline，不能用于声称完成了官方 `jump_and_turn`。
 
 ## 5. 关键发现与裁决
 
@@ -418,7 +497,7 @@ v1/g1_walk.npz
 | R5 | `play.py` 也不接受 `--headless` | 与 `train.py` 相同，容器默认无头运行 | 回放/录像命令不要带 `--headless`；否则 Hydra 报 unrecognized arguments |
 | R6 | 自定义评测脚本需要 `torch.inference_mode()` 包裹主函数 | 否则 `reward_manager.compute` 的 `out=` 与 policy 输出的 grad 冲突，报 `mul(): functions with out=... don't support automatic differentiation` | 去掉该装饰器会导致评测在第一步失败 |
 | R7 | 评测使用 32 环境 × 3 seeds、`sampling_mode=start` | 覆盖不同随机种子，且每条 episode 从 clip 起点开始，便于比较 | 这不是训练分布评估；训练用 adaptive sampling，指标会略有差异 |
-| R8 | `g1_jump_and_turn.npz` 在官方 6.2/6.3 资产包中未发布（404），用 `g1_cr7_grounded.npz` 补第六条本地 smoke | 本地 7890 代理本身可用（`g1_walk.npz` 返回 200）；S3 目录和 SHA256SUMS 只有六个 NPZ，README 也写“six NPZ files”；但 `main` 的 `env_cfg.py` 和文档仍引用 jump_and_turn，属于上游代码/文档与资产不一致 | Phase 1 的“官方六条 clip”仍缺 1 条；不能把 cr7 当作 jump_and_turn 的指标替代；需要上游补发布或自行生成派生替代 |
+| R8 | `g1_jump_and_turn.npz` 在官方 6.2/6.3 资产包中未发布（404），用 `g1_cr7_grounded.npz` 补第六条本地 smoke，并跑 3,000 轮替代 baseline | 本地 7890 代理和 `ssh -R` 隧道均可用（`g1_walk.npz` 返回 200）；S3 目录和 SHA256SUMS 只有六个 NPZ，README 也写“six NPZ files”；但 `main` 的 `env_cfg.py` 和文档仍引用 jump_and_turn，属于上游代码/文档与资产不一致 | Phase 1 的“官方六条 clip”仍缺 1 条；CR7 替代 baseline 从起点完成率仅 53–59%，不能把 cr7 当作 jump_and_turn 的指标替代；需要上游补发布或自行生成派生替代 |
 
 ## 6. 产物路径
 
@@ -445,17 +524,31 @@ params: params/env.yaml, params/agent.yaml
 
 ```text
 eval script: /workspace/isaaclab/scripts/eval_g1_motion_tracking.py
-seed 42:   /workspace/isaaclab/logs/eval_g1_motion_tracking_walk_model_2999_seed42.json
-seed 123:  /workspace/isaaclab/logs/eval_g1_motion_tracking_walk_model_2999_seed123.json
-seed 2026: /workspace/isaaclab/logs/eval_g1_motion_tracking_walk_model_2999_seed2026.json
-logs:      /workspace/isaaclab/logs/eval_g1_motion_tracking_walk_model_2999_seed*.log
-repo copies: artifacts/g1-motion-tracking-eval/seed42.json, seed123.json, seed2026.json
+walk seed 42:   /workspace/isaaclab/logs/eval_g1_motion_tracking_walk_model_2999_seed42.json
+walk seed 123:  /workspace/isaaclab/logs/eval_g1_motion_tracking_walk_model_2999_seed123.json
+walk seed 2026: /workspace/isaaclab/logs/eval_g1_motion_tracking_walk_model_2999_seed2026.json
+walk logs:      /workspace/isaaclab/logs/eval_g1_motion_tracking_walk_model_2999_seed*.log
+walk repo copies: artifacts/g1-motion-tracking-eval/seed42.json, seed123.json, seed2026.json
+
+cr7 seed 42:   /workspace/isaaclab/logs/eval_g1_motion_tracking_cr7_model_2999_seed42.json
+cr7 seed 123:  /workspace/isaaclab/logs/eval_g1_motion_tracking_cr7_model_2999_seed123.json
+cr7 seed 2026: /workspace/isaaclab/logs/eval_g1_motion_tracking_cr7_model_2999_seed2026.json
+cr7 logs:      /workspace/isaaclab/logs/eval_g1_motion_tracking_cr7_model_2999_seed*.log
+cr7 repo copies: artifacts/g1-motion-tracking-eval/cr7_seed42.json, cr7_seed123.json, cr7_seed2026.json
 ```
 
 ### 6.4 回放视频
 
 ```text
+walk:
 /workspace/isaaclab/logs/rsl_rl/g1_motion_tracking_walk_baseline/2026-12-06_09-04-22_walk_4gpu_2048env/videos/play/clip_model_2999_0000.mp4
+
+cr7 substitute:
+/workspace/isaaclab/logs/rsl_rl/g1_motion_tracking_cr7_grounded_baseline/2026-12-06_13-11-53_cr7_grounded_4gpu_2048env/videos/play/clip_model_2999_0000.mp4
+
+local copies:
+artifacts/g1-motion-tracking-walk-model-2999.mp4
+artifacts/g1-motion-tracking-cr7-model-2999.mp4
 ```
 
 ## 7. 后续步骤
@@ -491,7 +584,8 @@ nohup bash scripts/run_g1_motion_tracking_walk_baseline.sh \
 - [x] Step 4：评测脚本、3 seeds 评测、回放视频
 - [x] Step 5a：本地 6 条可用 clip 的 20 轮 smoke（walk、run、spinkick、speed_vault、cartwheel、cr7_grounded）
 - [ ] Step 5b：其余 clip 的 2K–5K 完整 baseline
-- [ ] Step 5c：`g1_jump_and_turn.npz` 补下载与 smoke
+- [x] Step 5c：官方 `g1_jump_and_turn.npz` 确认未发布；用官方 6.2 默认 `g1_cr7_grounded.npz` 完成 3,000 轮替代 baseline + 3 seeds 评测 + 视频
+- [ ] Step 5d：官方 `g1_jump_and_turn.npz` 补发布后重跑（或生成派生替代并明确标注）
 - [ ] Phase 2：LAFAN1 + GMR
 
 *本记录随执行继续更新。下一阶段从 `g1_run.npz` 和 `g1_spinkick.npz` 的 2K–5K baseline 开始，再进入 LAFAN1 + GMR。*
