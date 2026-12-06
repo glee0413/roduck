@@ -350,6 +350,33 @@ cd /workspace/isaaclab
 - 评测脚本已可复用：支持指定 checkpoint、motion file、seed、环境数，输出 JSON。
 - 下一步应扩到 `g1_run.npz`、`g1_spinkick.npz`、`g1_cartwheel.npz`、`g1_jump_and_turn.npz`，再进入 LAFAN1 + GMR。
 
+### 4.8 其余 Isaac clip 的 20 轮 smoke
+
+为确认本地动作文件都能被 `Isaac-Motion-Tracking-G1` 正确加载，对其余 clip 各跑 20 轮、128 环境 smoke：
+
+| clip | 结果 | run dir | checkpoint |
+|---|---|---|---|
+| `g1_run.npz` | exit 0 | `.../g1_motion_tracking_g1_run_smoke/2026-12-06_09-42-36/` | `model_19.pt` |
+| `g1_spinkick.npz` | exit 0 | `.../g1_motion_tracking_g1_spinkick_smoke/2026-12-06_09-43-01/` | `model_19.pt` |
+| `g1_speed_vault.npz` | exit 0 | `.../g1_motion_tracking_g1_speed_vault_smoke/2026-12-06_09-43-28/` | `model_19.pt` |
+| `g1_cartwheel.npz` | exit 0 | `.../g1_motion_tracking_g1_cartwheel_smoke/2026-12-06_09-43-54/` | `model_19.pt` |
+| `g1_cr7_grounded.npz` | exit 0 | `.../g1_motion_tracking_g1_cr7_grounded_smoke/2026-12-06_09-45-07/` | `model_19.pt` |
+| `g1_jump_and_turn.npz` | exit 1 | `.../g1_motion_tracking_g1_jump_and_turn_smoke/2026-12-06_09-44-21/` | 无（环境创建失败） |
+
+**缺失项发现**：`g1_jump_and_turn.npz` 不在本地资产目录，`manifest.yaml` 也没有列出该文件。官方文档把它列为默认 clip，但当前本地资产集只包含 `spinkick / walk / run / cartwheel / speed_vault / cr7_grounded`。
+
+尝试补下载失败：
+
+```text
+container 内 127.0.0.1:7890 代理连接被拒绝
+host 上 127.0.0.1:7890 代理连接被拒绝
+container 内直接访问 S3 域名 DNS 解析失败
+```
+
+因此本次用本地已有的 `g1_cr7_grounded.npz` 作为第六条本地 clip 完成 smoke；`g1_jump_and_turn.npz` 留待代理/网络恢复后补下载。
+
+**结论**：本地 6 条 clip（walk、run、spinkick、speed_vault、cartwheel、cr7_grounded）全部可加载并完成 20 轮训练；官方 `jump_and_turn` 缺失是资产问题，不是代码/任务问题。
+
 ## 5. 关键发现与裁决
 
 | 编号 | 发现/裁决 | 理由 | 错误代价 |
@@ -361,6 +388,7 @@ cd /workspace/isaaclab
 | R5 | `play.py` 也不接受 `--headless` | 与 `train.py` 相同，容器默认无头运行 | 回放/录像命令不要带 `--headless`；否则 Hydra 报 unrecognized arguments |
 | R6 | 自定义评测脚本需要 `torch.inference_mode()` 包裹主函数 | 否则 `reward_manager.compute` 的 `out=` 与 policy 输出的 grad 冲突，报 `mul(): functions with out=... don't support automatic differentiation` | 去掉该装饰器会导致评测在第一步失败 |
 | R7 | 评测使用 32 环境 × 3 seeds、`sampling_mode=start` | 覆盖不同随机种子，且每条 episode 从 clip 起点开始，便于比较 | 这不是训练分布评估；训练用 adaptive sampling，指标会略有差异 |
+| R8 | `g1_jump_and_turn.npz` 本地缺失，用 `g1_cr7_grounded.npz` 补第六条本地 smoke | 本地资产集没有该文件，容器/主机代理均不可达，无法补下载 | Phase 1 的“官方六条 clip”仍缺 1 条；需在代理恢复后补下载，不能把 cr7 当作 jump_and_turn 的替代指标 |
 
 ## 6. 产物路径
 
@@ -428,9 +456,11 @@ nohup bash scripts/run_g1_motion_tracking_walk_baseline.sh \
 
 - [x] Step 1：任务与数据自检
 - [x] Step 2：20 轮 smoke
-- [x] Step 3：3,000 轮 baseline
+- [x] Step 3：3,000 轮 walk baseline
 - [x] Step 4：评测脚本、3 seeds 评测、回放视频
-- [ ] Step 5：扩展到更多 clip
+- [x] Step 5a：本地 6 条可用 clip 的 20 轮 smoke（walk、run、spinkick、speed_vault、cartwheel、cr7_grounded）
+- [ ] Step 5b：其余 clip 的 2K–5K 完整 baseline
+- [ ] Step 5c：`g1_jump_and_turn.npz` 补下载与 smoke
 - [ ] Phase 2：LAFAN1 + GMR
 
-*本记录随执行继续更新。下一阶段从 `g1_run.npz` 和 `g1_spinkick.npz` 开始，再进入 LAFAN1 + GMR。*
+*本记录随执行继续更新。下一阶段从 `g1_run.npz` 和 `g1_spinkick.npz` 的 2K–5K baseline 开始，再进入 LAFAN1 + GMR。*

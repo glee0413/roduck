@@ -163,7 +163,9 @@
 ### Phase 1：开箱即用数据验证（1 周）
 
 - [x] `g1_walk.npz`：3,000 轮、4 卡、每卡 2,048 环境；完成 96/96 确定性 episode，`motion_end=1.0`。
-- [ ] `g1_run.npz`、`g1_spinkick.npz`、`g1_speed_vault.npz`、`g1_cartwheel.npz`、`g1_jump_and_turn.npz`：分别短训/完整训练。
+- [x] 其余本地 5 条 clip 的 20 轮 smoke：`g1_run`、`g1_spinkick`、`g1_speed_vault`、`g1_cartwheel`、`g1_cr7_grounded` 全部 exit 0，checkpoint `model_19.pt`。
+- [ ] `g1_run.npz`、`g1_spinkick.npz`、`g1_speed_vault.npz`、`g1_cartwheel.npz`：各跑 2K–5K 轮 baseline。
+- [ ] `g1_jump_and_turn.npz`：本地缺失，待代理/网络恢复后补下载并 smoke。
 - [ ] 将 G1 Dances 的 10–20 条 NPZ 转成 Isaac Lab 格式，验证加载和回放。
 - [ ] 每条 clip 记录：训练配置、checkpoint、跟踪误差、脚滑、跌倒率、视频。
 - [ ] 选出 3–5 条作为后续多 clip 训练的基线。
