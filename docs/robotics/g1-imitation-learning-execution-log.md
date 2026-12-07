@@ -484,7 +484,142 @@ ee_body_pos: 0.1426
 本地副本：artifacts/g1-motion-tracking-cr7-model-2999.mp4
 ```
 
-**重要边界**：`g1_cr7_grounded` 是官方 6.2 资产包中的 CR7 跳跃庆祝动作，含跳跃/转体，但不是官方 `g1_jump_and_turn`。它只能作为“跳转类动作”的可用替代 baseline，不能用于声称完成了官方 `jump_and_turn`。
+**重要边界**：`g1_cr7_grounded` 是官方 6.2 资产包中的 CR7 跳跃庆祝动作，含跳跃/转体，但不是官方 `g1_jump_and_turn`。它只能作为“跳转类动作”的可用 baseline，不能用于声称完成了官方 `jump_and_turn`。
+
+### 4.10 派生 jump_and_turn 替代（LAFAN1 G1 CSV）
+
+由于官方 `g1_jump_and_turn.npz` 未发布，按计划第二条路径生成一个**明确标注的派生替代**，不是官方文件。
+
+来源：
+
+```text
+dataset: lvhaidong/LAFAN1_Retargeting_Dataset
+file: g1/jumps1_subject2.csv
+source: LAFAN1 (Ubisoft La Forge Animation Dataset)
+license: CC BY-NC-ND 4.0 (research only, no commercial use, no redistribution)
+```
+
+选择窗口：`jumps1_subject2.csv` 的 47.5–52.0 s。
+
+```text
+frames: 135 @ 30 FPS
+duration: 4.5 s
+root z: 0.7005–0.8306 m
+yaw change: +407.0 deg
+xy displacement: 3.67 m
+```
+
+选择理由：该窗口包含完整转体（约 407°）和明显跳跃高度，且起止 root 高度相对稳定。原始 CSV 列格式：
+
+```text
+root XYZ (0:3) + root quaternion XYZW (3:7) + 29 joint angles (7:36)
+```
+
+派生文件：
+
+```text
+/workspace/isaaclab/logs/derived_motions/g1_jump_and_turn_derived.csv
+/workspace/isaaclab/logs/derived_motions/g1_jump_and_turn_derived.npz
+/workspace/isaaclab/logs/derived_motions/g1_jump_and_turn_derived.README.md
+```
+
+转换器：`/workspace/isaaclab/scripts/convert_pose_csv_to_motion_npz.py`
+
+转换结果：
+
+```text
+fps: 50
+frames: 224
+joint_names: (29,)
+body_names: (30,)
+joint_pos: (224, 29)
+joint_vel: (224, 29)
+body_pos_w: (224, 30, 3)
+body_quat_w: (224, 30, 4)  # WXYZ
+body_lin_vel_w: (224, 30, 3)
+body_ang_vel_w: (224, 30, 3)
+```
+
+转换使用 G1 的 Newton 前向运动学（`ArticulationKinematics`）从 root + 29 关节计算 30 刚体状态，`body_quat_w` 从 XYZW 转成官方 NPZ 的 WXYZ。转换日志：
+
+```text
+/workspace/isaaclab/logs/convert_g1_jump_and_turn_derived.log
+```
+
+Smoke：
+
+```text
+CSV smoke: exit 0, 20 iters, 128 envs
+NPZ smoke: exit 0, 20 iters, 128 envs
+logs:
+  /workspace/isaaclab/logs/manual_g1_jump_and_turn_derived_smoke_2026-12-07.log
+  /workspace/isaaclab/logs/manual_g1_jump_and_turn_derived_npz_smoke_2026-12-07.log
+```
+
+随机策略下 `ee_body_pos` 终止率接近 1.0，这是预期现象，只证明数据加载和 FK 正常，不代表策略学会了 jump/turn。
+
+3,000 轮 baseline：
+
+```bash
+MOTION_FILE=/workspace/isaaclab/logs/derived_motions/g1_jump_and_turn_derived.npz \
+CLIP_NAME=jump_and_turn_derived \
+EXPERIMENT_NAME=g1_jump_and_turn_derived_baseline \
+RUN_NAME=jump_and_turn_derived_4gpu_2048env \
+nohup bash /workspace/isaaclab/scripts/run_g1_motion_tracking_baseline.sh \
+  > /workspace/isaaclab/logs/wrapper_g1_jump_and_turn_derived_baseline.log 2>&1 &
+```
+
+启动时间：2026-12-07 03:10:11 UTC；4 × L20、每卡 2,048 环境、3,000 轮。训练时间 1843.82 秒（约 30.7 分钟）。末轮指标：
+
+```text
+Mean reward: 8.87
+Mean episode length: 115.58
+error_anchor_pos: 0.2701
+error_body_pos:   0.0459
+error_joint_pos:  0.9451
+motion_end: 0.9980
+anchor_pos: 0.0005
+anchor_ori: 0.0000
+ee_body_pos: 0.0020
+```
+
+确定性评测（32 环境 × 3 seeds，`sampling_mode=start`）：
+
+| 指标 | seed 42 | seed 123 | seed 2026 |
+|---|---:|---:|---:|
+| 完成 episode | 32/32 | 32/32 | 32/32 |
+| `motion_end` | 1.000 | 1.000 | 1.000 |
+| `anchor_pos` 终止率 | 0.000 | 0.000 | 0.000 |
+| `ee_body_pos` 终止率 | 0.000 | 0.000 | 0.000 |
+| mean reward | 18.44 | 18.56 | 18.49 |
+| mean duration | 4.48 s | 4.48 s | 4.48 s |
+| `anchor_pos` | 0.3287 | 0.3035 | 0.2934 |
+| `anchor_rot` | 0.0642 | 0.0630 | 0.0660 |
+| `body_pos` | 0.0340 | 0.0346 | 0.0349 |
+| `body_rot` | 0.1108 | 0.1105 | 0.1123 |
+| `joint_pos` | 0.5692 | 0.5628 | 0.5710 |
+| `joint_vel` | 5.70 rad/s | 5.68 rad/s | 5.77 rad/s |
+| foot slip 代理 | 0.5548 m/s | 0.5529 m/s | 0.5427 m/s |
+| 峰值力矩均值 | 128.43 Nm | 130.37 Nm | 131.32 Nm |
+| 峰值关节速度均值 | 16.67 rad/s | 17.21 rad/s | 18.23 rad/s |
+
+分析：
+
+- **完成率 96/96**：从 clip 起点开始，3 seeds 全部 32/32 完成 4.48 秒动作，没有 anchor/ee 终止。
+- **body tracking**：`body_pos` 约 0.034 m，`body_rot` 约 0.11 rad，优于 CR7 替代。
+- **joint tracking**：`joint_pos` 约 0.57 rad，明显优于 CR7 的 0.82 rad，但仍高于 walk 的 0.43 rad。
+- **root/anchor**：`anchor_pos` 约 0.29–0.33 m，仍有明显漂移；这是后续可以重点优化的项。
+- **执行器代理**：峰值力矩均值 128–131 Nm，峰值关节速度 16.7–18.2 rad/s；需要按关节拆分，确认 ankle/hip 等限位。
+- **foot slip 代理**：约 0.54–0.55 m/s，仍需用真实接触传感器校准。
+
+回放视频：
+
+```text
+/workspace/isaaclab/logs/rsl_rl/g1_jump_and_turn_derived_baseline/2026-12-07_03-10-11_jump_and_turn_derived_4gpu_2048env/videos/play/clip_model_2999_0000.mp4
+本地副本：artifacts/g1-jump-and-turn-derived-model-2999.mp4
+```
+
+**许可证边界**：LAFAN1 是 CC BY-NC-ND 4.0，派生 CSV/NPZ 仅用于本项目研究/仿真，不提交到公开仓库，不用于商业用途或再分发。该派生动作不是官方 `g1_jump_and_turn.npz`，命名和记录中必须保留“derived”标识。
 
 ## 5. 关键发现与裁决
 
@@ -498,6 +633,7 @@ ee_body_pos: 0.1426
 | R6 | 自定义评测脚本需要 `torch.inference_mode()` 包裹主函数 | 否则 `reward_manager.compute` 的 `out=` 与 policy 输出的 grad 冲突，报 `mul(): functions with out=... don't support automatic differentiation` | 去掉该装饰器会导致评测在第一步失败 |
 | R7 | 评测使用 32 环境 × 3 seeds、`sampling_mode=start` | 覆盖不同随机种子，且每条 episode 从 clip 起点开始，便于比较 | 这不是训练分布评估；训练用 adaptive sampling，指标会略有差异 |
 | R8 | `g1_jump_and_turn.npz` 在官方 6.2/6.3 资产包中未发布（404），用 `g1_cr7_grounded.npz` 补第六条本地 smoke，并跑 3,000 轮替代 baseline | 本地 7890 代理和 `ssh -R` 隧道均可用（`g1_walk.npz` 返回 200）；S3 目录和 SHA256SUMS 只有六个 NPZ，README 也写“six NPZ files”；但 `main` 的 `env_cfg.py` 和文档仍引用 jump_and_turn，属于上游代码/文档与资产不一致 | Phase 1 的“官方六条 clip”仍缺 1 条；CR7 替代 baseline 从起点完成率仅 53–59%，不能把 cr7 当作 jump_and_turn 的指标替代；需要上游补发布或自行生成派生替代 |
+| R9 | 用 LAFAN1 `jumps1_subject2` 47.5–52.0 s 生成派生 `g1_jump_and_turn_derived.npz` | 官方文件未发布；`lvhaidong/LAFAN1_Retargeting_Dataset` 已提供 G1 29-DoF CSV，窗口含约 407° 转体；用 G1 Newton FK 转成官方 NPZ schema（50 Hz、30 刚体、WXYZ） | 3,000 轮后 96/96 完成，`body_pos≈0.034 m`、`joint_pos≈0.57 rad`；但它是派生动作，不是官方 `jump_and_turn`；LAFAN1 为 CC BY-NC-ND 4.0，仅限研究、不可再分发 |
 
 ## 6. 产物路径
 
@@ -535,6 +671,12 @@ cr7 seed 123:  /workspace/isaaclab/logs/eval_g1_motion_tracking_cr7_model_2999_s
 cr7 seed 2026: /workspace/isaaclab/logs/eval_g1_motion_tracking_cr7_model_2999_seed2026.json
 cr7 logs:      /workspace/isaaclab/logs/eval_g1_motion_tracking_cr7_model_2999_seed*.log
 cr7 repo copies: artifacts/g1-motion-tracking-eval/cr7_seed42.json, cr7_seed123.json, cr7_seed2026.json
+
+derived jump/turn seed 42:   /workspace/isaaclab/logs/eval_g1_jump_and_turn_derived_model_2999_seed42.json
+derived jump/turn seed 123:  /workspace/isaaclab/logs/eval_g1_jump_and_turn_derived_model_2999_seed123.json
+derived jump/turn seed 2026: /workspace/isaaclab/logs/eval_g1_jump_and_turn_derived_model_2999_seed2026.json
+derived jump/turn logs:      /workspace/isaaclab/logs/eval_g1_jump_and_turn_derived_model_2999_seed*.log
+derived jump/turn repo copies: artifacts/g1-motion-tracking-eval/jump_turn_derived_seed42.json, jump_turn_derived_seed123.json, jump_turn_derived_seed2026.json
 ```
 
 ### 6.4 回放视频
@@ -546,9 +688,13 @@ walk:
 cr7 substitute:
 /workspace/isaaclab/logs/rsl_rl/g1_motion_tracking_cr7_grounded_baseline/2026-12-06_13-11-53_cr7_grounded_4gpu_2048env/videos/play/clip_model_2999_0000.mp4
 
+derived jump/turn:
+/workspace/isaaclab/logs/rsl_rl/g1_jump_and_turn_derived_baseline/2026-12-07_03-10-11_jump_and_turn_derived_4gpu_2048env/videos/play/clip_model_2999_0000.mp4
+
 local copies:
 artifacts/g1-motion-tracking-walk-model-2999.mp4
 artifacts/g1-motion-tracking-cr7-model-2999.mp4
+artifacts/g1-jump-and-turn-derived-model-2999.mp4
 ```
 
 ## 7. 后续步骤
@@ -585,7 +731,8 @@ nohup bash scripts/run_g1_motion_tracking_walk_baseline.sh \
 - [x] Step 5a：本地 6 条可用 clip 的 20 轮 smoke（walk、run、spinkick、speed_vault、cartwheel、cr7_grounded）
 - [ ] Step 5b：其余 clip 的 2K–5K 完整 baseline
 - [x] Step 5c：官方 `g1_jump_and_turn.npz` 确认未发布；用官方 6.2 默认 `g1_cr7_grounded.npz` 完成 3,000 轮替代 baseline + 3 seeds 评测 + 视频
-- [ ] Step 5d：官方 `g1_jump_and_turn.npz` 补发布后重跑（或生成派生替代并明确标注）
+- [x] Step 5d：按第二条路径，用 LAFAN1 `jumps1_subject2` 生成派生 `g1_jump_and_turn_derived.npz`（官方 NPZ schema），完成 3,000 轮 baseline + 3 seeds 评测 + 视频；96/96 完成
+- [ ] Step 5e：官方 `g1_jump_and_turn.npz` 补发布后重跑（派生替代不能称为官方）
 - [ ] Phase 2：LAFAN1 + GMR
 
 *本记录随执行继续更新。下一阶段从 `g1_run.npz` 和 `g1_spinkick.npz` 的 2K–5K baseline 开始，再进入 LAFAN1 + GMR。*
