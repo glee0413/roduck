@@ -625,6 +625,78 @@ ee_body_pos: 0.0020
 
 **许可证边界**：LAFAN1 是 CC BY-NC-ND 4.0，派生 CSV/NPZ 仅用于本项目研究/仿真，不提交到公开仓库，不用于商业用途或再分发。该派生动作不是官方 `g1_jump_and_turn.npz`，命名和记录中必须保留“derived”标识。
 
+### 4.11 逐关节力矩/速度限位检查
+
+评测脚本已扩展为记录逐关节峰值：
+
+```text
+scripts/eval_g1_motion_tracking.py
+- peak_torque_mean/max per joint
+- peak_velocity_mean/max per joint
+- peak_acc_mean/max per joint
+- effort_limits / velocity_limits from robot.data.joint_effort_limits / joint_velocity_limits
+- torque_utilization / velocity_utilization
+- torque_exceed_env_joint_count / velocity_exceed_env_joint_count
+```
+
+重要解释：力矩利用率 `1.000` 表示执行器输出达到限位并被钳制，`torque > limit` 计数通常为 0；速度利用率 `> 1.0` 才是真正的超限样本。
+
+#### 总体对比
+
+| 任务 / seed | 最高力矩利用率关节 | 最高速度利用率关节 | 力矩饱和关节（≥0.99） | 速度超限关节（>1.0） |
+|---|---|---|---|---|
+| walk seed42 | 双膝 1.000、双踝 pitch 1.000 | right_knee 0.564 | left/right knee、left/right ankle pitch | 无 |
+| CR7 seed42 | right_knee / right_hip_pitch / 双踝 / waist 1.000 | right_knee 1.286、right_hip_pitch 1.109 | 双 hip pitch、双膝、双踝 pitch、waist roll/pitch、right shoulder pitch | left_knee、right_hip_pitch、right_knee |
+| derived jump/turn seed42 | right_knee 1.000、right_ankle_pitch 1.000 | right_knee 0.747、right_ankle_pitch 0.658 | right_knee、right_ankle_pitch | 无 |
+| derived jump/turn seed123 | right_knee 1.000、right_ankle_pitch 1.000 | right_knee 0.770、right_ankle_pitch 0.706 | right_knee、right_ankle_pitch | 无 |
+| derived jump/turn seed2026 | right_knee 1.000、right_ankle_pitch 1.000、waist_roll 1.000 | right_knee 0.876、right_ankle_pitch 0.826 | right_knee、right_ankle_pitch、waist_roll | 无 |
+
+#### 派生 jump/turn seed42 的 Top-10 关节
+
+| 关节 | 力矩峰值 (Nm) | 力矩限位 (Nm) | 力矩利用率 | 速度峰值 (rad/s) | 速度限位 (rad/s) | 速度利用率 |
+|---|---:|---:|---:|---:|---:|---:|
+| right_knee_joint | 139.00 | 139.00 | 1.000 | 14.94 | 20.00 | 0.747 |
+| right_ankle_pitch_joint | 50.00 | 50.00 | 1.000 | 24.35 | 37.00 | 0.658 |
+| waist_roll_joint | 44.00 | 50.00 | 0.880 | 5.02 | 37.00 | 0.136 |
+| right_hip_pitch_joint | 75.74 | 88.00 | 0.861 | 9.69 | 32.00 | 0.303 |
+| right_hip_yaw_joint | 72.84 | 88.00 | 0.828 | 10.46 | 32.00 | 0.327 |
+| right_ankle_roll_joint | 33.95 | 50.00 | 0.679 | 11.96 | 37.00 | 0.323 |
+| right_hip_roll_joint | 94.32 | 139.00 | 0.679 | 8.57 | 20.00 | 0.429 |
+| waist_pitch_joint | 33.17 | 50.00 | 0.663 | 4.98 | 37.00 | 0.134 |
+| left_shoulder_pitch_joint | 15.15 | 25.00 | 0.606 | 5.79 | 37.00 | 0.156 |
+| left_hip_pitch_joint | 42.47 | 88.00 | 0.483 | 8.22 | 32.00 | 0.257 |
+
+#### 解读
+
+- **walk 也在饱和**：左右膝、左右踝 pitch 的力矩利用率都达到 1.000，说明这不是 jump/turn 独有的问题，而是当前 G1 资产/PD 参数/参考速度下，膝踝经常处于力矩限位附近。需要检查参考速度、PD 增益、质量和执行器限位是否匹配。
+- **CR7 不可作为硬件可行基线**：CR7 替代 baseline 出现 `left_knee 22.7 > 20`、`right_hip_pitch 35.5 > 32`、`right_knee 25.7 > 20` 的速度超限，说明该策略在仿真里已经超过关节速度限位，不能直接用于实机。
+- **派生 jump/turn 速度可行、力矩受限**：派生动作的速度利用率最高约 0.88，没有速度超限；但右膝、右踝 pitch 力矩饱和，说明动作对下肢力矩要求较高。右侧负荷明显高于左侧，和该 LAFAN1 片段的转体方向一致。
+- **安全阈值建议**：实机部署前建议把 `max(torque_utilization, velocity_utilization) < 0.8` 作为候选门槛；当前派生 jump/turn 的膝/踝力矩已经达到 1.0，需要降低参考速度、调整 PD/限位，或在训练中加入力矩/速度惩罚与课程。
+- **后续监控**：逐关节限位应作为每次评测的固定输出，而不是只看全局峰值。
+
+逐关节 JSON：
+
+```text
+/workspace/isaaclab/logs/eval_g1_jump_and_turn_derived_joint_limits_seed42.json
+/workspace/isaaclab/logs/eval_g1_jump_and_turn_derived_joint_limits_seed123.json
+/workspace/isaaclab/logs/eval_g1_jump_and_turn_derived_joint_limits_seed2026.json
+/workspace/isaaclab/logs/eval_g1_walk_joint_limits_seed42.json
+/workspace/isaaclab/logs/eval_g1_cr7_joint_limits_seed42.json
+
+repo copies:
+artifacts/g1-motion-tracking-eval/jump_turn_derived_limits_seed42.json
+artifacts/g1-motion-tracking-eval/jump_turn_derived_limits_seed123.json
+artifacts/g1-motion-tracking-eval/jump_turn_derived_limits_seed2026.json
+artifacts/g1-motion-tracking-eval/walk_limits_seed42.json
+artifacts/g1-motion-tracking-eval/cr7_limits_seed42.json
+```
+
+训练观测/统计分析工具调研：
+
+```text
+docs/robotics/robot-training-observability-tools.md
+```
+
 ## 5. 关键发现与裁决
 
 | 编号 | 发现/裁决 | 理由 | 错误代价 |
@@ -638,6 +710,7 @@ ee_body_pos: 0.0020
 | R7 | 评测使用 32 环境 × 3 seeds、`sampling_mode=start` | 覆盖不同随机种子，且每条 episode 从 clip 起点开始，便于比较 | 这不是训练分布评估；训练用 adaptive sampling，指标会略有差异 |
 | R8 | `g1_jump_and_turn.npz` 在官方 6.2/6.3 资产包中未发布（404），用 `g1_cr7_grounded.npz` 补第六条本地 smoke，并跑 3,000 轮替代 baseline | 本地 7890 代理和 `ssh -R` 隧道均可用（`g1_walk.npz` 返回 200）；S3 目录和 SHA256SUMS 只有六个 NPZ，README 也写“six NPZ files”；但 `main` 的 `env_cfg.py` 和文档仍引用 jump_and_turn，属于上游代码/文档与资产不一致 | Phase 1 的“官方六条 clip”仍缺 1 条；CR7 替代 baseline 从起点完成率仅 53–59%，不能把 cr7 当作 jump_and_turn 的指标替代；需要上游补发布或自行生成派生替代 |
 | R9 | 用 LAFAN1 `jumps1_subject2` 47.5–52.0 s 生成派生 `g1_jump_and_turn_derived.npz` | 官方文件未发布；`lvhaidong/LAFAN1_Retargeting_Dataset` 已提供 G1 29-DoF CSV，窗口含约 407° 转体；用 G1 Newton FK 转成官方 NPZ schema（50 Hz、30 刚体、WXYZ） | 3,000 轮后 96/96 完成，`body_pos≈0.034 m`、`joint_pos≈0.57 rad`；但它是派生动作，不是官方 `jump_and_turn`；LAFAN1 为 CC BY-NC-ND 4.0，仅限研究、不可再分发 |
+| R10 | 逐关节力矩/速度检查发现：walk 也饱和膝/踝力矩；CR7 出现膝/hip pitch 速度超限；派生 jump/turn 速度可行但右膝/右踝 pitch 力矩饱和 | 力矩 `util=1.000` 是执行器饱和（被钳制），速度 `util>1` 才是真实超限；当前 PD/限位/参考速度下膝踝经常处于边界 | 实机前需把 `max(torque_util, velocity_util) < 0.8` 作为候选门槛；当前派生 jump/turn 需要降低参考速度、调整 PD/限位或加力矩/速度惩罚，不能直接部署 |
 
 ## 6. 产物路径
 
@@ -736,6 +809,7 @@ nohup bash scripts/run_g1_motion_tracking_walk_baseline.sh \
 - [ ] Step 5b：其余 clip 的 2K–5K 完整 baseline
 - [x] Step 5c：官方 `g1_jump_and_turn.npz` 确认未发布；用官方 6.2 默认 `g1_cr7_grounded.npz` 完成 3,000 轮替代 baseline + 3 seeds 评测 + 视频
 - [x] Step 5d：按第二条路径，用 LAFAN1 `jumps1_subject2` 生成派生 `g1_jump_and_turn_derived.npz`（官方 NPZ schema），完成 3,000 轮 baseline + 3 seeds 评测 + 视频；96/96 完成
+- [x] Step 6：逐关节力矩/速度/加速度限位检查；walk、CR7、派生 jump/turn 对比；发现膝/踝力矩饱和与 CR7 速度超限
 - [ ] Step 5e：官方 `g1_jump_and_turn.npz` 补发布后重跑（派生替代不能称为官方）
 - [ ] Phase 2：LAFAN1 + GMR
 

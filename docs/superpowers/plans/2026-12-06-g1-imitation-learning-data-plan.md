@@ -242,6 +242,7 @@
 
 - [ ] 本计划文档：`docs/superpowers/plans/2026-12-06-g1-imitation-learning-data-plan.md`
 - [ ] 数据集调研表：`docs/robotics/open-source-motion-datasets.md`
+- [x] 训练观测/统计分析工具调研：`docs/robotics/robot-training-observability-tools.md`
 - [ ] 数据清单：`data/manifests/g1_motion_manifest.csv`（名称、来源、许可证、fps、时长、类别、质检状态）
 - [ ] 转换脚本：BONES-SEED/PHUMA/G1 Dances/Isaac Lab 格式互转
 - [ ] 重定向脚本与配置：GMR / PhySINK
