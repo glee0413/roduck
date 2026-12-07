@@ -518,9 +518,13 @@ root XYZ (0:3) + root quaternion XYZW (3:7) + 29 joint angles (7:36)
 派生文件：
 
 ```text
-/workspace/isaaclab/logs/derived_motions/g1_jump_and_turn_derived.csv
-/workspace/isaaclab/logs/derived_motions/g1_jump_and_turn_derived.npz
+/workspace/isaaclab/logs/derived_motions/g1_jump_and_turn_derived.csv   (55K)
+/workspace/isaaclab/logs/derived_motions/g1_jump_and_turn_derived.npz   (401K)
 /workspace/isaaclab/logs/derived_motions/g1_jump_and_turn_derived.README.md
+
+sha256:
+2b35a44f3a6f846fdaa349a160e74c5c8aae7acd23f33b2e1292a812f0e494a4  g1_jump_and_turn_derived.csv
+4e70f4e6a299c150851216b63bf0647e5c0ba03bfca2f808161c0bc79d25e0cb  g1_jump_and_turn_derived.npz
 ```
 
 转换器：`/workspace/isaaclab/scripts/convert_pose_csv_to_motion_npz.py`
