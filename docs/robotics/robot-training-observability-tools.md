@@ -316,10 +316,103 @@ Rerun（3D/遥测/回放）
 - 可视化回环：把 command、ack、执行状态、力矩/速度限位都 log 到 Rerun，形成“命令—执行—反馈”的闭环记录。
 - 对外 Web：放在反向代理/认证之后；不要直接把 Rerun/gRPC 或控制 API 暴露到公网。
 
-## 10. 参考来源
+## 10. Isaac Lab 内置批量训练可视化（实测）
+
+当前 lh202 的 Isaac Lab 3.1.0 树已经内置多种 visualizer，并且可以直接在训练命令里启用：
+
+```bash
+# Web 批量可视化（推荐）
+uv run isaaclab train \
+  --rl_library rsl_rl \
+  --task Isaac-Motion-Tracking-G1 \
+  --num_envs 2048 \
+  --viz viser \
+  --max_visible_envs 8
+```
+
+```bash
+# 同时开原生窗口 + Web
+--viz newton_gl,viser
+
+# 录制，便于事后回放
+--viz viser
+# 在 env cfg 的 VisualizerCfg 中设置 record_to_viser=/path/to/recording.viser
+```
+
+### 10.1 可用后端
+
+| 后端 | 类型 | 状态 | 说明 |
+|---|---|---|---|
+| **viser** | Web | 推荐 | 监听 `*:8080`，可远程浏览器访问；支持 live plots、camera、visible envs |
+| **rerun** | Web | 已弃用（3.2 起，3.3 移除） | 监听 web 9090 / gRPC 9876；仍可用，但新项目建议用 Viser |
+| **newton_gl** | 原生窗口 | 推荐原生 | OpenGL 渲染；`newton` 的别名 |
+| **newton_rtx** | 原生窗口 | 可用 | RTX 渲染、相机、视频 |
+| **kit** | Omniverse 窗口 | 已弃用（3.2 起） | Omniverse Kit viewport；新项目建议 Newton/Viser |
+
+当前容器已安装：
+
+```text
+viser 1.0.30
+rerun 0.31.4
+newton 1.9.0.dev0
+```
+
+### 10.2 批量观测相关配置
+
+`VisualizerCfg` 支持：
+
+```text
+max_visible_envs            # 最多显示多少个 env
+visible_env_indices         # 指定显示哪些 env
+randomly_sample_visible_envs# 超过上限时随机采样
+streaming_view              # 开启相机图像拼接视图
+streaming_envs              # 相机 tile 显示多少个 env（最多 100）
+streaming_gt_types          # rgb / depth / segmentation / normals
+enable_live_plots           # 实时曲线（manager 奖励/终止/episode 指标）
+live_plots_update_interval  # 曲线更新间隔（默认每 5 步）
+record_to_viser             # Viser 录制文件
+record_to_rrd               # Rerun 录制文件
+```
+
+CLI 也提供全局上限：
+
+```bash
+--max_visible_envs 8
+```
+
+注意：**不是把 4,096 个 env 全画出来**。训练时通常只显示 8–32 个采样 env；全量指标仍看 TensorBoard/Aim，长跑/GPU 看 Grafana。
+
+### 10.3 实测结果
+
+```text
+命令：
+train.py --task Isaac-Motion-Tracking-G1 --num_envs 64 --max_iterations 20
+  --viz viser --max_visible_envs 4
+  env.commands.motion.motion_file=.../g1_walk.npz
+
+结果：
+viser (listening *:8080)
+URL http://localhost:8080
+20 iterations 正常完成
+curl --noproxy '*' http://127.0.0.1:8080/ -> 200
+```
+
+注意：容器/环境中如果设置了 `http_proxy`，`curl http://127.0.0.1:8080` 会误走代理；请加 `--noproxy '*'`。远程浏览器访问时，按容器网络模式做端口映射，或使用 `ssh -L 8080:localhost:8080 lh202`。
+
+### 10.4 能力边界
+
+- **能**：Web 看批量机器人姿态、相机 tile、live plots；可按 env 采样/指定；可录制回放。
+- **不能**：它不是训练实验管理器（run 对比/超参筛选/model registry），也不是指令控制台。
+- **指令下发**：用 `isaaclab_teleop`、ROS 2、FastAPI/WebSocket 或自建控制页；visualizer 只读。
+- **训练指标**：TensorBoard/Aim 仍是主面板；Viser 只做“机器人本体 + 关键曲线”的实时观察。
+
+## 11. 参考来源
 
 - Rerun：https://github.com/rerun-io/rerun ；文档：https://rerun.io/docs
 - Rerun Web/远程：https://rerun.io/docs/howto/visualization/remote-viewing ；https://rerun.io/docs/howto/integrations/embed-web
+- Isaac Lab Visualizers：https://github.com/isaac-sim/IsaacLab/tree/main/source/isaaclab_visualizers
+- Viser：https://viser.studio
+- Isaac Lab 训练/回放 CLI：https://isaac-sim.github.io/IsaacLab/main/source/how-to/train_g1_motion_tracking.html
 - MCAP：https://github.com/foxglove/mcap ；https://mcap.dev
 - MuJoCo Studio WebViewer：https://mujoco.readthedocs.io/en/stable/studio/web_viewers.html
 - MuJoCo Live：https://live.mujoco.org
