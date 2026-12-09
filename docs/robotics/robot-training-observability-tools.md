@@ -201,11 +201,134 @@ metrics/tracking_error       Scalars
 5. **中期**：Grafana + Prometheus + DCGM 监控长跑训练和多卡利用率。
 6. **长期**：多 seed/多 clip 统计报告（bootstrap CI + 混合效应模型），把“单次成功”变成“分布上的可信结论”。
 
-## 9. 参考来源
+## 9. Web 访问、批量机器人与指令下发
+
+### 9.1 结论
+
+目前没有一个成熟开源工具同时满足：
+
+```text
+Web 访问
++ 批量机器人 3D/时序实时观测
++ 训练实验管理
++ 直接下发指令/远程操作
+```
+
+实际落地需要组合 2–3 个工具。最接近的分工是：
+
+- **Rerun**：Web/远程 3D + 多模态时序 + 多机器人实体。
+- **TensorBoard / Aim / MLflow**：训练曲线、实验管理、checkpoint。
+- **MuJoCo Studio WebViewer / mjviser**：单仿真交互、关节/执行器滑杆、接触力、模型检查。
+- **Grafana + Prometheus**：批量训练/机群的长期指标、GPU、健康度。
+- **FastAPI / ROS 2 / transAct / Foxglove Bridge**：指令下发、远程操作、安全联锁。
+
+### 9.2 MuJoCo 是否自带可视化面板
+
+**是，而且不止一种：**
+
+| 形态 | 启动方式 | 能力 | 边界 |
+|---|---|---|---|
+| 原生 `simulate` | MuJoCo 安装自带 | 3D、关节/执行器滑杆、接触/力、相机跟踪、关键帧、拖拽 | 桌面 GUI，不是 Web/批量/训练面板 |
+| Python `mujoco.viewer` | `mujoco.viewer.launch_passive` / `launch` | 把 viewer 接到自己的 Python 仿真循环 | 需要图形/EGL，仍是单仿真 |
+| **MuJoCo Studio WebViewer** | `python -m mujoco.studio.viewer --model=... --gfx=web` | 主机 headless 跑物理，浏览器做 3D 渲染；支持多浏览器（1 个 Controller + 多个 Spectator） | 单仿真/单模型，不是训练实验管理或机群控制 |
+| MuJoCo Live / WASM | `live.mujoco.org`、`mujoco_wasm`、`mjviser` | 浏览器内跑 MuJoCo，可拖放 MJCF、暂停/步进、滑杆、插件 | 浏览器算力/内存有限；不是批量训练后台 |
+| `mjviser` | `pip install mjviser` / `uvx mjviser model.xml` | 基于 Viser 的 Web viewer，支持 `num_envs`、GUI 扩展 | 较新，成熟度需评估 |
+
+结论：MuJoCo 的 viewer 很适合**单仿真/单模型交互调试**，也有 Web 形态；但它不是“批量机器人训练状态 + 实验管理 + 指令下发”的平台。
+
+### 9.3 Rerun 能否满足这些需求
+
+**能满足的部分：**
+
+- Web 访问：`rerun --serve-web` 会启动 gRPC（默认 9876）和 Web Viewer（默认 9090）；也可以 `rr.serve_grpc()` + `rr.serve_web_viewer()`，或把 `@rerun-io/web-viewer` 嵌进自己的 React 页面。
+- 远程/headless：主机只跑日志，浏览器看；可用 SSH 隧道转发 9876/9090。
+- 批量机器人：每个机器人用独立实体路径（如 `/world/robots/<id>/...`）或独立 recording；Viewer 可同时看多个实体/recording。
+- 多模态：3D transform、关节状态、力矩/速度曲线、接触、相机图像、视频、点云，全部按时间轴对齐。
+- 回放/查询：`.rrd`、MCAP 导入、dataframe/SQL 查询，适合“失败前 2 秒发生了什么”。
+
+**不能直接满足的部分：**
+
+- **不是训练实验管理器**：没有 TensorBoard/Aim/MLflow 那种 run 对比、超参筛选、model registry。训练曲线可以 log 进 Rerun，但实验管理仍要另配。
+- **不是指令控制台**：Rerun 是 Viewer/数据层，没有内建的“给机器人发命令”通道。可以记录 command/ack，但下发要接 ROS 2、FastAPI/WebSocket、MQTT 或自建控制服务。
+- **批量规模有限**：Web Viewer 是 WASM，内存默认约 2.5 GB、上限约 4 GB；不要按 4,096 个 env × 50 Hz 全量记录。建议聚合指标 + 采样 4–16 个 env。
+- **Web 安全**：开源 Rerun server 不是企业级 RBAC/审计系统；对外暴露要放在反向代理/认证之后。
+
+结论：**Rerun 是“Web 实时 3D + 多模态时序 + 多机器人可视化”的最佳开源选择，但不是训练实验管理器，也不是指令控制台。** 它应该作为可视化层，和 Aim/TensorBoard、FastAPI/ROS 2、Grafana 组合。
+
+### 9.4 开源候选对比
+
+| 方案 | Web | 3D | 时序 | 批量机器人 | 训练指标 | 指令下发 | 开源/状态 |
+|---|---|---|---|---|---|---|---|
+| **Rerun** | ✅ `--serve-web` | ✅ | ✅ | ✅ 实体/recording | 可记录，非实验管理 | ❌ 需外部控制层 | MIT/Apache-2.0，活跃 |
+| **MuJoCo Studio WebViewer** | ✅ | ✅ | 有限 | ❌ 单仿真 | ❌ | 仿真控制（暂停/步进/滑杆） | MuJoCo Apache-2.0 |
+| **mjviser** | ✅ | ✅ | 有限 | ✅ `num_envs` | ❌ | 仿真控制/GUI 扩展 | 较新，需评估 |
+| **Foxglove Studio 1.x** | ✅ | ✅ | ✅ | ✅ | ❌ | 可通过 ROS 发布 | MPL-2.0，1.x 已冻结 |
+| **Webviz** | ✅ | ✅ | ✅ | 有限 | ❌ | 有限 | Apache-2.0，已停止维护 |
+| **PlotJuggler 4** | ✅ WASM | 中（URDF/3D） | ✅ 最强 | 多 run | ❌ | ❌ | MPL-2.0，活跃 |
+| **Grafana + Prometheus** | ✅ | 中（插件） | ✅ | ✅ 机群指标 | ✅ 可接 exporter | 可调 API，非机器人控制 | AGPL/Apache-2.0，成熟 |
+| **TensorBoard / Aim / MLflow** | ✅ | ❌ | ✅ | ❌ | ✅ | ❌ | 开源，成熟 |
+| **transAct** | ✅ | 中（ROS 工具） | ✅ | ✅ 机群 | ❌ | ✅ 远程遥操作/终端/服务调用 | 开源模板，需 ROS/Transitive 栈 |
+| **Open-RMF / OdinFleet** | ✅ | 地图/任务 | 中 | ✅ 多机调度 | ❌ | ✅ 任务/巡逻/配送 | 开源，偏仓储机群 |
+
+说明：
+
+- **Foxglove Studio 1.x** 是开源版，但 2024-02 后冻结；当前 Foxglove 2.x 是商业产品。MCAP 仍是开源格式。
+- **Webviz** 最后提交约 2022 年，已不推荐作为新项目基础。
+- **transAct** 是很好的“机群监控 + 远程遥操作 + 指令”开源模板，但它面向 ROS/Transitive 栈，不是 Isaac Lab 训练面板。
+- **Open-RMF/OdinFleet** 面向多机器人任务调度/交通管理，不是 RL 训练观测。
+
+### 9.5 推荐架构（按场景）
+
+**场景 A：单仿真/模型调试**
+
+```text
+MuJoCo Studio WebViewer 或 mjviser（交互式 3D + 滑杆/接触）
++ Rerun（把同一段仿真状态/曲线录下来做回放）
++ TensorBoard（训练曲线）
+```
+
+**场景 B：批量训练（Isaac Lab / 4,096 env）**
+
+```text
+TensorBoard + Aim（训练曲线/实验管理）
++ Rerun（采样 4–16 个 env 的 3D + 逐关节力矩/速度 + 接触）
++ Grafana + Prometheus + DCGM（GPU/吞吐/长跑健康度）
++ FastAPI 控制服务（pause/resume/reset/checkpoint/curriculum）
++ 简单 Web 控制页（Streamlit/React）
+```
+
+**场景 C：真实机器人机群**
+
+```text
+Rerun（3D/遥测/回放）
++ ROS 2 或 MQTT/WebSocket 后端
++ transAct 或自建 React/FastAPI 控制台（遥操作/任务/急停）
++ Foxglove Bridge / PlotJuggler（日志与时序）
++ Grafana（机群健康度）
+```
+
+### 9.6 指令下发的安全边界
+
+无论用哪个可视化工具，指令下发都不应该只靠“Viewer 里点一下”：
+
+- 训练控制：`pause/resume/checkpoint/reset/curriculum` 通过受控 API，记录操作者、时间、参数、结果。
+- 机器人控制：ROS 2 action/service、FastAPI/WebSocket 或 MQTT；必须有急停、限位、速率限制、权限/审计。
+- 可视化回环：把 command、ack、执行状态、力矩/速度限位都 log 到 Rerun，形成“命令—执行—反馈”的闭环记录。
+- 对外 Web：放在反向代理/认证之后；不要直接把 Rerun/gRPC 或控制 API 暴露到公网。
+
+## 10. 参考来源
 
 - Rerun：https://github.com/rerun-io/rerun ；文档：https://rerun.io/docs
+- Rerun Web/远程：https://rerun.io/docs/howto/visualization/remote-viewing ；https://rerun.io/docs/howto/integrations/embed-web
 - MCAP：https://github.com/foxglove/mcap ；https://mcap.dev
+- MuJoCo Studio WebViewer：https://mujoco.readthedocs.io/en/stable/studio/web_viewers.html
+- MuJoCo Live：https://live.mujoco.org
+- mjviser：https://github.com/mujocolab/mjviser
+- mujoco_wasm：https://github.com/maxfallstrom/mujoco_wasm
 - Foxglove Studio 1.x：https://github.com/foxglove/studio ；Foxglove 2.x 闭源说明：https://foxglove.dev/blog/foxglove-2-0-unifying-robotics-observability
+- Webviz：https://github.com/cruise-automation/webviz
+- transAct：https://github.com/transitiverobotics/transact
+- Open-RMF：https://github.com/open-rmf/rmf
 - PlotJuggler：https://github.com/PlotJuggler/PlotJuggler ；https://plotjuggler.io
 - TensorBoard：https://www.tensorflow.org/tensorboard
 - Aim：https://github.com/aimhubio/aim
